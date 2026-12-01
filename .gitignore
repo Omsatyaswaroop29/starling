@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Generated gRPC stubs (run `make proto`)
+mission_pb2.py
+mission_pb2_grpc.py
+
+# Runtime output
+logs/
+evals/results/
+
+# Secrets and local config
+.env
+.env.*
+!.env.example
+
+# Private working notes - never published
+STATUS.md
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

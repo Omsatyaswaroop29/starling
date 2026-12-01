@@ -1,0 +1,66 @@
+syntax = "proto3";
+
+package starling;
+
+// ---- shared ----
+message Pos { double x = 1; double y = 2; }
+
+message Assignment {
+  string task_id = 1;
+  string type = 2;
+  string zone = 3;
+}
+
+// ---- drone -> orchestrator ----
+message RegisterRequest {
+  string drone_id = 1;
+  repeated string caps = 2;
+}
+message RegisterReply { bool ok = 1; }
+
+message HeartbeatRequest {
+  string drone_id = 1;
+  string state = 2;
+  double battery = 3;
+  Pos pos = 4;
+  string current_task = 5;
+  double current_progress = 6;
+}
+message HeartbeatReply {
+  repeated Assignment queue = 1;   // authoritative queue for this unit
+  bool standby = 2;
+}
+
+// ---- operator/CLI -> orchestrator ----
+message MissionSpecMsg { string json = 1; }      // spec as JSON
+message StartReply { bool ok = 1; int32 tasks = 2; }
+
+message FaultRequest { string drone_id = 1; }    // operator-injected fault
+message FaultReply { bool ok = 1; }
+
+// ---- orchestrator -> subscribers (UI) ----
+message DroneSnapshot {
+  string id = 1; string state = 2; double battery = 3;
+  Pos pos = 4; string current_task = 5;
+}
+message TaskSnapshot {
+  string id = 1; string type = 2; string zone = 3;
+  string status = 4; string assigned_to = 5; double progress = 6;
+}
+message MissionState {
+  string phase = 1;
+  repeated DroneSnapshot drones = 2;
+  repeated TaskSnapshot tasks = 3;
+  repeated string escalations = 4;
+  double elapsed = 5;
+  repeated string log = 6;   // rolling flight-recorder feed (latest last)
+}
+message StreamRequest { string client = 1; }
+
+service Orchestrator {
+  rpc Register   (RegisterRequest)  returns (RegisterReply);
+  rpc Heartbeat  (HeartbeatRequest) returns (HeartbeatReply);
+  rpc StartMission (MissionSpecMsg) returns (StartReply);
+  rpc InjectFault  (FaultRequest)   returns (FaultReply);
+  rpc StreamState  (StreamRequest)  returns (stream MissionState);
+}
