@@ -25,8 +25,8 @@ extend-exclude = ["mission_pb2.py", "mission_pb2_grpc.py"]
 select = ["E", "F", "W", "B", "I", "UP", "SIM", "C4"]
 
 [tool.ruff.lint.per-file-ignores]
-# the dashboard page is one long embedded HTML/CSS string
-"web/server.py" = ["E501"]
+# builds SVG markup: long literal lines are clearer than wrapped ones
+"docs/architecture.py" = ["E501"]
 
 [tool.ruff.lint.isort]
 # the generated stubs may or may not exist on disk; pin their classification so
