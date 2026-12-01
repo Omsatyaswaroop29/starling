@@ -13,9 +13,9 @@ import json
 import time
 
 import grpc
+
 import mission_pb2 as pb
 import mission_pb2_grpc as rpc
-
 from starling import intent
 
 DEFAULT_NL = ("Sweep the four blocks of Midtown West, run thermal over the "

@@ -16,9 +16,9 @@ from collections import deque
 from concurrent import futures
 
 import grpc
+
 import mission_pb2 as pb
 import mission_pb2_grpc as rpc
-
 from starling import world
 from starling.domain import DroneState, TaskStatus, default_fleet
 from starling.phi_accrual import PhiAccrualDetector
@@ -32,7 +32,7 @@ PHI_FIRST_INTERVAL = 0.4     # matches agent.drone_agent.HEARTBEAT_INTERVAL
 
 
 class OrchestratorServicer(rpc.OrchestratorServicer):
-    def __init__(self):
+    def __init__(self, health_watch: bool = True):
         self._lock = threading.RLock()
         self._policy = EscalationPolicy(min_active_units=1, activate_reserve=True)
         self._fleet = default_fleet()
@@ -43,7 +43,8 @@ class OrchestratorServicer(rpc.OrchestratorServicer):
         self._phase = "idle"
         self._feed = deque(maxlen=200)
         self._last_phase_logged = None
-        threading.Thread(target=self._health_watch, daemon=True).start()
+        if health_watch:
+            threading.Thread(target=self._health_watch, daemon=True).start()
 
     # ---- helpers ----
     def _log(self, *parts):

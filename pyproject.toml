@@ -25,3 +25,9 @@ select = ["E", "F", "W", "B", "I", "UP", "SIM", "C4"]
 [tool.ruff.lint.per-file-ignores]
 # the dashboard page is one long embedded HTML/CSS string
 "web/server.py" = ["E501"]
+
+[tool.ruff.lint.isort]
+# the generated stubs may or may not exist on disk; pin their classification so
+# import order does not depend on whether `make proto` has been run
+known-first-party = ["starling", "orchestrator", "agent", "cli", "web", "evals", "bench",
+                     "mission_pb2", "mission_pb2_grpc"]

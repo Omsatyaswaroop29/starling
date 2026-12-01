@@ -15,9 +15,9 @@ import sys
 import time
 
 import grpc
+
 import mission_pb2 as pb
 import mission_pb2_grpc as rpc
-
 from starling.domain import DRONE_DEFS, ZONES
 
 HEARTBEAT_INTERVAL = 0.4

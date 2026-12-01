@@ -2,6 +2,8 @@
 parser. Pure Python, no transport."""
 import inspect
 
+import pytest
+
 from starling import cbba, intent, planner, policy, world
 from starling.domain import DRONE_DEFS, Capability, DroneState, TaskStatus, default_fleet
 from starling.planner import DEFAULT_SPEC, plan, reallocate
@@ -88,6 +90,26 @@ def test_policy_escalates_everything_below_minimum_fleet_size():
     assert all(t.status == TaskStatus.ESCALATED for t in tasks)
     assert all(d.queue == [] for d in fleet), "no unit keeps acting once the mission is handed over"
     assert all("minimum viable size" in e["reason"] for e in events if e["type"] == "escalate")
+
+
+@pytest.mark.xfail(strict=True, reason="reallocate() zeroes progress on every unfinished task")
+def test_recovery_leaves_survivors_in_progress_work_alone():
+    fleet, tasks = _fresh()
+    by = {d.id: d for d in fleet}
+    underway = []
+    for _ in range(400):  # run until a unit other than BRAVO is partway through a task
+        world.tick(fleet, tasks)
+        underway = [t for t in tasks if 0 < t.progress < 100 and t.assigned_to != "BRAVO"]
+        if underway:
+            break
+    assert underway, "expected a surviving unit to be mid-task"
+    before = {t.id: (t.assigned_to, t.progress) for t in underway}
+
+    reallocate(fleet, tasks, "BRAVO")
+
+    for t in underway:
+        assert (t.assigned_to, t.progress) == before[t.id], "work already done must not be thrown away"
+        assert by[t.assigned_to].queue[0] == t.id, "the unit keeps the task it is working on"
 
 
 def test_world_runs_mission_to_completion():

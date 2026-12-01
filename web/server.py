@@ -15,9 +15,9 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import grpc
+
 import mission_pb2 as pb
 import mission_pb2_grpc as rpc
-
 from starling import intent
 from starling.domain import DRONE_DEFS, ZONES
 
