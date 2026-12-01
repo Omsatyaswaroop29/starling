@@ -25,10 +25,12 @@ message HeartbeatRequest {
   Pos pos = 4;
   string current_task = 5;
   double current_progress = 6;
+  int32 mission_epoch = 7;         // the mission this progress report belongs to
 }
 message HeartbeatReply {
   repeated Assignment queue = 1;   // authoritative queue for this unit
   bool standby = 2;
+  int32 mission_epoch = 3;         // bumps on every StartMission; task ids restart at T1 each time
 }
 
 // ---- operator/CLI -> orchestrator ----

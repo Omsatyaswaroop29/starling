@@ -125,6 +125,7 @@ def reallocate(
     lost = next((d for d in drones if d.id == lost_id), None)
     if lost is None or lost.state == DroneState.DOWN:
         return events
+    held_work = bool(lost.queue)
     lost.state = DroneState.DOWN
     lost.queue = []
     events.append({"type": "fault", "drone": lost_id, "reason": reason})
@@ -145,6 +146,9 @@ def reallocate(
                 events.append({"type": "escalate", "task": t.id, "reason": fleet_reason})
             t.status, t.assigned_to = TaskStatus.ESCALATED, None
         return events
+
+    if not held_work:
+        return events  # e.g. an idle reserve: nobody else's plan needs to change
 
     # A survivor keeps the task it has already started: re-planning must respect
     # what the fleet is committed to. Only the rest goes back to auction.

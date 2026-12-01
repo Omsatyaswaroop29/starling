@@ -39,7 +39,7 @@ def render(state) -> str:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--addr", default="localhost:50051")
+    ap.add_argument("--addr", default="127.0.0.1:50051", help="orchestrator address")
     ap.add_argument("--nl", default=DEFAULT_NL, help="natural-language mission command")
     ap.add_argument("--spec", help="path to a mission spec JSON (overrides --nl)")
     ap.add_argument("--fault", help="inject a fault on this unit ~3s in")
