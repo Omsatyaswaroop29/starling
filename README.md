@@ -224,15 +224,17 @@ interface, selected from the environment:
 The same planner runs behind a gRPC orchestrator, with each unit as its own process.
 
 ```bash
-pip install -r requirements.txt && make proto
-make orchestrator        # terminal 1
-make agents              # terminal 2: four unit processes in the background
-make dashboard           # terminal 3, then open http://127.0.0.1:8765
+pip install -r requirements.txt
+make live                # orchestrator, four unit processes and the dashboard; Ctrl+C stops all of it
 ```
 
-Start a mission from the page, or with `python -m cli.run_mission --nl "sweep the blocks"`. To lose a unit
-for real, kill its process (`kill -9`). The orchestrator's φ-accrual failure detector notices the missing
-heartbeats and recovers; nothing tells it the unit is gone. `make stop-agents` cleans up.
+It opens http://127.0.0.1:8765. Press Start mission there, or run
+`python -m cli.run_mission --nl "sweep the blocks"`. To lose a unit for real, kill its process: `make live`
+prints each unit's process id, and `kill -9 <pid>` is all it takes. The orchestrator's φ-accrual failure
+detector notices the missing heartbeats and recovers; nothing tells it the unit is gone.
+
+To run the pieces separately, each in its own terminal: `make orchestrator`, `make agents`,
+`make dashboard`.
 
 ![A recorded mission playing back: three units fly to their zones, one is lost and the reserve takes over its work, a second is lost and the thermal task moves to a panel that says it needs a person, and the remaining tasks finish.](docs/replay.gif)
 
@@ -244,7 +246,7 @@ Both servers are for local use only. See the limitations above.
 
 ## Tests and CI
 
-`make check` runs what CI runs on Python 3.10, 3.12 and 3.13: lint, 184 tests, a benchmark smoke run, the
+`make check` runs what CI runs on Python 3.10, 3.12 and 3.13: lint, 186 tests, a benchmark smoke run, the
 eval gate and the demo.
 
 - The planner, auction, recovery, escalation policy and failure detector are tested directly, including
@@ -280,12 +282,12 @@ starling/            the core, with no network code
   replay.py          the same mission recorded as an animated page
 orchestrator/        gRPC server: plans, watches heartbeats, recovers, streams state
 agent/               one simulated unit per process
-cli/                 start a mission from the terminal
+cli/                 start a mission from the terminal; `live.py` runs the whole system at once
 web/                 dashboard: an HTTP bridge and one page, shared with the replay
 evals/               golden cases and the eval runner
 bench.py             allocation and recovery benchmarks
 proto/               the gRPC contract
-tests/               184 tests
+tests/               186 tests
 docs/                design notes with references, and the diagram source
 ```
 

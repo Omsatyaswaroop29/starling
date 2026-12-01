@@ -1,6 +1,6 @@
 PY ?= python3
 
-.PHONY: install install-dev demo replay proto test lint bench eval eval-llm eval-llm-smoke eval-report check orchestrator agents stop-agents dashboard clean
+.PHONY: install install-dev demo replay live proto test lint bench eval eval-llm eval-llm-smoke eval-report check orchestrator agents stop-agents dashboard clean
 
 install:
 	$(PY) -m pip install -r requirements.txt
@@ -63,6 +63,12 @@ eval-report:
 # everything CI runs
 check: lint test bench eval demo
 
+# the whole live system in one terminal: orchestrator, four unit processes and the dashboard.
+# Ctrl+C stops all of it. Then open http://127.0.0.1:8765
+live: proto
+	$(PY) -m cli.live --open
+
+# the same pieces one at a time, each in its own terminal
 orchestrator:
 	$(PY) -m orchestrator.server
 
