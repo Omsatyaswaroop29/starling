@@ -4,6 +4,7 @@ import sys
 
 import pytest
 
+from evals import report
 from evals import run_intent_eval as ev
 from starling import intent
 from starling.intent import IntentError, LLMFailure
@@ -167,3 +168,103 @@ def test_llm_mode_scores_model_output_and_reports_call_stats():
     assert failed.id == "reject-04" and failed.got == "sweep@BLK-1"
     text = ev.report("llm (claude-haiku-5-5)", results, s)
     assert "model calls      4" in text and "ok=3  rejected=1" in text and "3200 in   160 out" in text
+
+
+# ----------------------- progress, checkpoints and resume -----------------------
+def test_progress_reports_every_case_with_a_running_count():
+    seen = []
+    ev.run(ev.rules_parser, CASES[:3], on_result=lambda r, n, total, resumed: seen.append((r.id, n, total, resumed)))
+    assert seen == [("canonical-01", 1, 3, False), ("canonical-02", 2, 3, False), ("canonical-03", 3, 3, False)]
+
+
+def test_model_style_progress_lines_go_to_stderr_and_leave_the_report_clean(capsys):
+    assert ev.main(["--limit", "2", "--quiet", "--progress"]) == 0
+    captured = capsys.readouterr()
+    assert "[ 1/2]  pass   canonical-01" in captured.err and "2 of 2 passing" in captured.err
+    assert "[ 1/2]" not in captured.out and "PASS  2/2" in captured.out
+
+
+def test_interrupted_run_keeps_finished_cases_and_resume_does_not_repeat_them(monkeypatch, tmp_path, capsys):
+    out = tmp_path / "run.json"
+    calls = []
+
+    def interrupted(command):
+        calls.append(command)
+        if len(calls) == 3:
+            raise KeyboardInterrupt
+        return ev.intent.parse_rules(command), ()
+
+    monkeypatch.setattr(ev, "rules_parser", interrupted)
+    assert ev.main(["--limit", "5", "--json", str(out), "--quiet"]) == 130
+    err = capsys.readouterr().err
+    assert "interrupted" in err and "2 of 5 cases are saved" in err and "--resume" in err
+    partial = tmp_path / "run.json.partial"
+    assert len(partial.read_text().splitlines()) == 2 and not out.exists()
+
+    calls.clear()
+
+    def counting(command):
+        calls.append(command)
+        return ev.intent.parse_rules(command), ()
+
+    monkeypatch.setattr(ev, "rules_parser", counting)
+    assert ev.main(["--limit", "5", "--json", str(out), "--quiet", "--resume", "--progress"]) == 0
+    assert len(calls) == 3, "only the three unfinished cases were run"
+    assert "resuming after 2 saved cases" in capsys.readouterr().err
+    data = json.loads(out.read_text())
+    assert [c["id"] for c in data["cases"]] == [c["id"] for c in CASES[:5]]
+    assert not partial.exists(), "the checkpoint is removed once the run is complete"
+
+
+def test_a_fresh_run_ignores_and_clears_an_old_checkpoint(tmp_path):
+    out = tmp_path / "run.json"
+    (tmp_path / "run.json.partial").write_text("this is not a result\n")
+    assert ev.main(["--limit", "2", "--json", str(out), "--quiet"]) == 0
+    assert len(json.loads(out.read_text())["cases"]) == 2
+
+
+# ----------------------------------- the HTML report -----------------------------------
+def _result_file(tmp_path, name, parser=None, model_calls=None, mutate=None, label=None):
+    results, summary = ev.run(parser or ev.rules_parser)
+    cases = [ev.dataclasses.asdict(r) for r in results]
+    if mutate:
+        mutate(cases)
+    path = tmp_path / f"{name}.json"
+    path.write_text(json.dumps({"parser": label or name, "run_at": "2026-12-01T00:00:00+00:00",
+                                "summary": summary, "model_calls": model_calls, "cases": cases}))
+    return path
+
+
+def test_report_shows_each_run_and_puts_the_baseline_first(tmp_path):
+    calls = {"calls": 50, "latency_ms_p50": 8300.0, "latency_ms_p95": 13400.0, "input_tokens": 37000,
+             "output_tokens": 3600, "cost_usd": None}
+    model = _result_file(tmp_path, "some-model", parser=_oracle, model_calls=calls)
+    rules = _result_file(tmp_path, "rules")
+    page = report.build([report.load(model), report.load(rules)])
+    assert page.index(">rules<") < page.index(">some-model<"), "the deterministic baseline is listed first"
+    assert "21 / 50 (42%)" in page and "50 / 50 (100%)" in page
+    assert "8.3 s / 13.4 s" in page and "37,000 / 3,600" in page and ">unknown<" in page
+    assert "some-model: no failures" in page and "rules: 29 of 50 failed" in page
+    assert page.count('class="kind"') == 10, "one row per kind of command"
+    assert "<script" not in page and "http://" not in page and "https://" not in page, "self-contained"
+
+
+def test_report_escapes_whatever_a_model_wrote(tmp_path):
+    def poison(cases):
+        cases[0]["passed"], cases[0]["got"] = False, '<img src=x onerror="alert(1)">'
+
+    page = report.build([report.load(_result_file(tmp_path, "m", mutate=poison, label="<b>model</b>"))])
+    assert "<img src=x" not in page and "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;" in page
+    assert "<b>model</b>" not in page and "&lt;b&gt;model&lt;/b&gt;" in page
+
+
+def test_report_command_writes_the_page_and_needs_input(tmp_path, capsys):
+    out = tmp_path / "out" / "report.html"
+    assert report.main([str(_result_file(tmp_path, "rules")), "-o", str(out)]) == 0
+    assert out.read_text().startswith("<!doctype html>") and "1 run: rules" in capsys.readouterr().out
+
+
+def test_report_command_explains_itself_when_there_is_nothing_to_report(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(report, "RESULTS", tmp_path / "empty")
+    assert report.main(["-o", str(tmp_path / "r.html")]) == 2
+    assert "no result files found" in capsys.readouterr().err

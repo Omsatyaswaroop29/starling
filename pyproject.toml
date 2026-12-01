@@ -27,6 +27,8 @@ select = ["E", "F", "W", "B", "I", "UP", "SIM", "C4"]
 [tool.ruff.lint.per-file-ignores]
 # builds SVG markup: long literal lines are clearer than wrapped ones
 "docs/architecture.py" = ["E501"]
+# builds an HTML page: same reason
+"evals/report.py" = ["E501"]
 
 [tool.ruff.lint.isort]
 # the generated stubs may or may not exist on disk; pin their classification so

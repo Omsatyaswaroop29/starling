@@ -322,3 +322,31 @@ def test_eval_explains_how_to_configure_a_model(capsys):
     assert ev.main(["--parser", "llm"]) == 2
     err = capsys.readouterr().err
     assert "GEMINI_API_KEY" in err and "ANTHROPIC_API_KEY" in err and "STARLING_PROVIDER=ollama" in err
+
+
+def test_quota_exhaustion_stops_the_run_instead_of_failing_every_remaining_case(endpoint, monkeypatch, tmp_path,
+                                                                                capsys):
+    sweep_all = {"tasks": [{"type": "sweep", "zone": f"BLK-{i}"} for i in (1, 2, 3, 4)], "standby": []}
+    limited = (429, {"error": {"message": "Quota exceeded for the day"}}, {})
+    ep = endpoint(completion(call(intent.SUBMIT_TOOL, SPEC)), completion(call(intent.SUBMIT_TOOL, sweep_all)),
+                  *[limited] * 5)
+    monkeypatch.setenv("STARLING_BASE_URL", ep.base_url)
+    monkeypatch.setenv("STARLING_MODEL", "test-model")
+    monkeypatch.setattr(providers.time, "sleep", lambda s: None)  # no real backoff waits in the test
+    out = tmp_path / "run.json"
+
+    assert ev.main(["--parser", "llm", "--limit", "4", "--json", str(out), "--quiet"]) == 3
+    err = capsys.readouterr().err
+    assert "stopped by a rate limit" in err and "Quota exceeded for the day" in err
+    assert "2 of 4 cases are saved" in err and "--resume" in err
+    assert not out.exists(), "an unfinished run is not written as if it were a result"
+    assert len((tmp_path / "run.json.partial").read_text().splitlines()) == 2
+
+    # later, with quota back: only the remaining cases are sent
+    thermal = {"tasks": [{"type": "thermal", "zone": "COLLAPSE"}], "standby": []}
+    mapping = {"tasks": [{"type": "map", "zone": "CORRIDOR"}], "standby": []}
+    later = endpoint(completion(call(intent.SUBMIT_TOOL, thermal)), completion(call(intent.SUBMIT_TOOL, mapping)))
+    monkeypatch.setenv("STARLING_BASE_URL", later.base_url)
+    assert ev.main(["--parser", "llm", "--limit", "4", "--json", str(out), "--quiet", "--resume"]) == 0
+    assert len(later.requests) == 2
+    assert json.loads(out.read_text())["summary"]["passed"] == 4

@@ -155,6 +155,11 @@ failed case. It also reports call count, repair turns, failure rate, p50 and p95
 which is what you need to compare one model with another on the same task. `make eval-llm-smoke` runs
 three cases first, to check the key and the model id before spending quota.
 
+A model run prints one line per case as it finishes and saves each result straight away. If it is
+interrupted, or a free tier's quota runs out, nothing is lost: the same command continues where it
+stopped. `make eval-report` then builds `evals/results/report.html`, one page comparing every run by
+kind of command, with time per case and the failures of each.
+
 ### Every model call is logged
 
 Each request to the model appends one JSON line to `logs/llm_calls.jsonl`, whether it succeeded or not:
@@ -235,7 +240,7 @@ Both servers are for local use only. See the limitations above.
 
 ## Tests and CI
 
-`make check` runs what CI runs on Python 3.10, 3.12 and 3.13: lint, 166 tests, a benchmark smoke run, the
+`make check` runs what CI runs on Python 3.10, 3.12 and 3.13: lint, 175 tests, a benchmark smoke run, the
 eval gate and the demo.
 
 - The planner, auction, recovery, escalation policy and failure detector are tested directly, including
@@ -273,7 +278,7 @@ web/                 dashboard: an HTTP bridge and one static page
 evals/               golden cases and the eval runner
 bench.py             allocation and recovery benchmarks
 proto/               the gRPC contract
-tests/               166 tests
+tests/               175 tests
 docs/                design notes with references, and the diagram source
 ```
 

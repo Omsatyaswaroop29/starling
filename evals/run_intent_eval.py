@@ -6,6 +6,11 @@ result against the expected spec (or the expected refusal).
     python -m evals.run_intent_eval                 # rules parser: no key, deterministic, runs in CI
     python -m evals.run_intent_eval --parser llm    # the configured model (see starling/providers.py)
     python -m evals.run_intent_eval --parser llm --limit 3 --pause 5   # a cheap first try on a rate-limited key
+    python -m evals.run_intent_eval --parser llm --json evals/results/ --resume   # continue an interrupted run
+
+A model run prints one line per case as it goes. With --json, every finished
+case is also saved straight away, so a run that is interrupted (Ctrl+C) or
+stopped by a rate limit loses nothing: run it again with --resume.
     python -m evals.run_intent_eval --min-pass 0.4  # exit 1 if the pass rate is below 40%
     python -m evals.run_intent_eval --json out.json # write every case result
 
@@ -157,15 +162,57 @@ def score(results: list[CaseResult]) -> dict:
     }
 
 
-def run(parser: Parser, cases: list[dict] | None = None, pause: float = 0.0,
-        sleep=time.sleep) -> tuple[list[CaseResult], dict]:
-    """Score `parser` on the cases. `pause` waits between cases, for per-minute rate limits."""
-    results = []
-    for i, case in enumerate(cases if cases is not None else load_cases()):
-        if pause and i:
-            sleep(pause)
-        results.append(run_case(case, parser))
+class RunStopped(Exception):
+    """The run was cut short by a rate limit. `results` holds the cases that finished."""
+
+    def __init__(self, reason: str, results: list[CaseResult]):
+        super().__init__(reason)
+        self.results = results
+
+
+def _rate_limited(r: CaseResult) -> bool:
+    return r.outcome == "error" and ("HTTP 429" in r.got or "RateLimit" in r.got)
+
+
+def run(parser: Parser, cases: list[dict] | None = None, pause: float = 0.0, sleep=time.sleep,
+        done: dict[str, CaseResult] | None = None, on_result=None,
+        stop_on_rate_limit: bool = False) -> tuple[list[CaseResult], dict]:
+    """Score `parser` on the cases.
+
+    pause               wait between cases, for per-minute rate limits
+    done                results from an earlier, interrupted run, by case id; those cases are not run again
+    on_result           called as on_result(result, finished_so_far, total, resumed) after every case
+    stop_on_rate_limit  raise RunStopped instead of recording a rate-limited case as a failure, so a
+                        run that hits a quota can be resumed later rather than scored as if it had failed
+    """
+    cases = cases if cases is not None else load_cases()
+    done = done or {}
+    results: list[CaseResult] = []
+    called = 0
+    for case in cases:
+        resumed = case["id"] in done
+        if resumed:
+            result = done[case["id"]]
+        else:
+            if pause and called:
+                sleep(pause)
+            called += 1
+            result = run_case(case, parser)
+            if stop_on_rate_limit and _rate_limited(result):
+                raise RunStopped(result.got, results)
+        results.append(result)
+        if on_result:
+            on_result(result, len(results), len(cases), resumed)
     return results, score(results)
+
+
+def load_partial(path: Path) -> dict[str, CaseResult]:
+    """Finished cases from an interrupted run (one JSON object per line), by case id."""
+    if not path.exists():
+        return {}
+    with path.open(encoding="utf-8") as fh:
+        rows = [json.loads(line) for line in fh if line.strip()]
+    return {row["id"]: CaseResult(**row) for row in rows}
 
 
 # ----------------------------------- parsers -----------------------------------
@@ -243,6 +290,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="exit 1 if the pass rate is below this (0-1)")
     ap.add_argument("--json", type=Path, metavar="PATH",
                     help="write every case result and the summary as JSON; give a folder to get one file per run")
+    ap.add_argument("--resume", action="store_true",
+                    help="with --json: skip cases already saved by an interrupted run of the same configuration")
+    ap.add_argument("--progress", action=argparse.BooleanOptionalAction, default=None,
+                    help="print one line per case as it finishes (default: on for --parser llm)")
     ap.add_argument("--quiet", action="store_true", help="do not list the failing cases")
     args = ap.parse_args(argv)
 
@@ -263,23 +314,67 @@ def main(argv: list[str] | None = None) -> int:
     if args.limit:
         cases = cases[:args.limit]
         label += f", first {len(cases)} cases only"
-    results, summary = run(parser, cases, pause=args.pause)
+
+    out = args.json
+    if out and (out.is_dir() or str(out).endswith(("/", "\\")) or not out.suffix):
+        # a folder was given: one file per parser and settings, so runs do not overwrite each other
+        out = out / (re.sub(r"[^a-z0-9.]+", "-", label.lower()).strip("-") + ".json")
+    partial = out.with_name(out.name + ".partial") if out else None
+    done = load_partial(partial) if (partial and args.resume) else {}
+    if partial:
+        partial.parent.mkdir(parents=True, exist_ok=True)
+        if not args.resume and partial.exists():
+            partial.unlink()  # a fresh run starts clean
+
+    show_progress = args.progress if args.progress is not None else args.parser == "llm"
+    started, passed = time.monotonic(), 0
+
+    def on_result(r: CaseResult, n: int, total: int, resumed: bool) -> None:
+        nonlocal passed
+        passed += r.passed
+        if partial and not resumed:
+            with partial.open("a", encoding="utf-8") as fh:  # saved as soon as it is known
+                fh.write(json.dumps(dataclasses.asdict(r), ensure_ascii=False) + "\n")
+        if show_progress:
+            verdict = "pass " if r.passed else ("ERROR" if r.outcome == "error" else "fail ")
+            took = "saved earlier" if resumed else f"{r.latency_ms / 1000:5.1f} s"
+            fresh = n - len(done)
+            left = (time.monotonic() - started) / fresh * (total - n) if fresh > 0 else 0
+            eta = f"about {left / 60:.0f} min left" if left >= 90 else (f"about {left:.0f} s left" if left >= 5 else "")
+            print(f"  [{n:>2}/{total}]  {verdict}  {r.id:<15} {took:>13}   {passed} of {n} passing   {eta}",
+                  file=sys.stderr, flush=True)
+
+    if show_progress:
+        resumed_note = f", resuming after {len(done)} saved cases" if done else ""
+        print(f"running {len(cases)} cases through {label}{resumed_note}", file=sys.stderr, flush=True)
+    try:
+        results, summary = run(parser, cases, pause=args.pause, done=done, on_result=on_result,
+                               stop_on_rate_limit=args.parser == "llm")
+    except (KeyboardInterrupt, RunStopped) as stop:
+        finished = len(load_partial(partial)) if partial else 0
+        why = "interrupted" if isinstance(stop, KeyboardInterrupt) else f"stopped by a rate limit: {stop}"
+        print(f"\n{why[:300]}", file=sys.stderr)
+        if partial:
+            print(f"{finished} of {len(cases)} cases are saved in {partial}\n"
+                  "run the same command again with --resume to continue from there", file=sys.stderr)
+        else:
+            print("nothing was saved; pass --json PATH to make a run resumable", file=sys.stderr)
+        return 130 if isinstance(stop, KeyboardInterrupt) else 3
+
     print(report(label, results, summary, show_failures=not args.quiet))
 
-    if args.json:
-        if args.json.is_dir() or str(args.json).endswith(("/", "\\")) or not args.json.suffix:
-            # a folder was given: one file per parser and settings, so runs do not overwrite each other
-            args.json = args.json / (re.sub(r"[^a-z0-9.]+", "-", label.lower()).strip("-") + ".json")
+    if out:
         calls = [c for r in results for c in r.calls]
-        args.json.parent.mkdir(parents=True, exist_ok=True)
-        args.json.write_text(json.dumps({
+        out.write_text(json.dumps({
             "parser": label,
             "run_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "summary": summary,
             "model_calls": llm_log.summarize(calls) if calls else None,
             "cases": [dataclasses.asdict(r) for r in results],
         }, indent=2, ensure_ascii=False), encoding="utf-8")
-        print(f"\n  wrote {args.json}")
+        if partial.exists():
+            partial.unlink()
+        print(f"\n  wrote {out}")
 
     if args.min_pass is not None and (summary["pass_rate"] or 0.0) < args.min_pass:
         print(f"\nFAIL: pass rate {_pct(summary['pass_rate']).strip()} is below the required "

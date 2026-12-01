@@ -1,6 +1,6 @@
 PY ?= python3
 
-.PHONY: install install-dev demo proto test lint bench eval eval-llm eval-llm-smoke check orchestrator agents stop-agents dashboard clean
+.PHONY: install install-dev demo proto test lint bench eval eval-llm eval-llm-smoke eval-report check orchestrator agents stop-agents dashboard clean
 
 install:
 	$(PY) -m pip install -r requirements.txt
@@ -39,15 +39,22 @@ eval:
 #   STARLING_PROVIDER=ollama STARLING_MODEL=<model>    a model running on this machine, no key
 # EVAL_PAUSE waits between cases; free tiers are limited per minute, e.g. `make eval-llm EVAL_PAUSE=5`.
 # Results go to evals/results/<provider-model-settings>.json, one file per configuration.
+# Each case is printed and saved as it finishes; an interrupted run continues where it stopped.
 EVAL_PAUSE ?= 0
 eval-llm:
-	$(PY) -m evals.run_intent_eval --parser llm --pause $(EVAL_PAUSE) --json evals/results/
+	$(PY) -m evals.run_intent_eval --parser llm --pause $(EVAL_PAUSE) --json evals/results/ --resume
 	@echo
 	$(PY) -m starling.llm_log
 
 # three cases only: check the key, the model id and the request shape before spending quota
 eval-llm-smoke:
 	$(PY) -m evals.run_intent_eval --parser llm --limit 3 --pause $(EVAL_PAUSE)
+
+# one HTML page comparing every run in evals/results/ (the rules baseline is added if it is not there yet)
+eval-report:
+	$(PY) -m evals.run_intent_eval --json evals/results/ --quiet > /dev/null
+	$(PY) -m evals.report
+	@echo "open evals/results/report.html"
 
 # everything CI runs
 check: lint test bench eval demo
