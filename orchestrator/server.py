@@ -26,6 +26,8 @@ from starling.planner import DEFAULT_SPEC, plan, reallocate
 from starling.policy import EscalationPolicy
 
 WATCH_INTERVAL = 0.5
+# the only states an agent may report about itself; STANDBY and DOWN belong to the orchestrator
+TELEMETRY_STATES = {s.value for s in (DroneState.IDLE, DroneState.ENROUTE, DroneState.WORKING)}
 PHI_THRESHOLD = 8.5          # suspicion level that triggers loss handling
 PHI_MIN_STD_DEV = 0.2        # floor so near-zero jitter doesn't make phi hair-trigger
 PHI_FIRST_INTERVAL = 0.4     # matches agent.drone_agent.HEARTBEAT_INTERVAL
@@ -87,7 +89,9 @@ class OrchestratorServicer(rpc.OrchestratorServicer):
                 # trust reported telemetry for live position/battery/state
                 d.battery = request.battery
                 d.x, d.y = request.pos.x, request.pos.y
-                if request.state in (s.value for s in DroneState):
+                # A unit reports what it is doing; it does not get to cancel an order.
+                # STANDBY is set by the plan and lifted only by a recovery auction.
+                if d.state != DroneState.STANDBY and request.state in TELEMETRY_STATES:
                     d.state = DroneState(request.state)
                 if request.current_task and request.current_progress >= 0:
                     t = next((t for t in self._tasks if t.id == request.current_task), None)

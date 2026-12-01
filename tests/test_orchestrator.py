@@ -30,7 +30,6 @@ def _unit(svc, unit):
     return next(d for d in svc._fleet if d.id == unit)
 
 
-@pytest.mark.xfail(strict=True, reason="a reserve unit's own 'idle' heartbeat overwrites STANDBY")
 def test_reserve_unit_stays_in_reserve_after_its_own_heartbeat():
     svc = _started()
     assert _unit(svc, "DELTA").state == DroneState.STANDBY
