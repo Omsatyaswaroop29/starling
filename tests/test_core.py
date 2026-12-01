@@ -2,8 +2,6 @@
 parser. Pure Python, no transport."""
 import inspect
 
-import pytest
-
 from starling import cbba, intent, planner, policy, world
 from starling.domain import DRONE_DEFS, Capability, DroneState, TaskStatus, default_fleet
 from starling.planner import DEFAULT_SPEC, plan, reallocate
@@ -92,7 +90,6 @@ def test_policy_escalates_everything_below_minimum_fleet_size():
     assert all("minimum viable size" in e["reason"] for e in events if e["type"] == "escalate")
 
 
-@pytest.mark.xfail(strict=True, reason="reallocate() zeroes progress on every unfinished task")
 def test_recovery_leaves_survivors_in_progress_work_alone():
     fleet, tasks = _fresh()
     by = {d.id: d for d in fleet}

@@ -83,7 +83,8 @@ def reallocate(
     """A unit is gone: re-auction the unfinished work over the survivors.
 
     Recovery is the same auction run on a smaller fleet, so it inherits
-    conflict-freedom and capability gating. The escalation policy decides what
+    conflict-freedom and capability gating. Tasks a survivor has already
+    started stay where they are, with their progress. The escalation policy decides what
     the system may not settle on its own. Returns a structured event list:
       {"type": "fault", "drone", "reason"}
       {"type": "reallocate", "task", "to", "reserve"}
@@ -99,9 +100,11 @@ def reallocate(
     events.append({"type": "fault", "drone": lost_id, "reason": reason})
 
     survivors = [d for d in drones if d.state != DroneState.DOWN]
+    alive = {d.id for d in survivors}
     incomplete = [t for t in tasks if t.status != TaskStatus.DONE]
     for t in incomplete:
-        t.progress = 0.0
+        if t.assigned_to == lost_id:
+            t.progress = 0.0  # whatever the lost unit had done on it went with the unit
 
     fleet_reason = policy.fleet_reason(survivors)
     if fleet_reason:
@@ -113,16 +116,23 @@ def reallocate(
             t.status, t.assigned_to = TaskStatus.ESCALATED, None
         return events
 
+    # A survivor keeps the task it has already started: re-planning must respect
+    # what the fleet is committed to. Only the rest goes back to auction.
+    committed = {t.id: t.assigned_to for t in incomplete
+                 if t.progress > 0 and t.assigned_to in alive}
+    open_tasks = [t for t in incomplete if t.id not in committed]
+
     reserve_ids = {d.id for d in survivors if d.state == DroneState.STANDBY}
     assignment, path = cbba(
         bidders(survivors, include_standby=policy.activate_reserve),
-        auction_tasks(tasks, zones),
+        auction_tasks(open_tasks, zones),
     )
     for d in survivors:
-        d.queue = list(path.get(d.id, []))
+        held = [tid for tid, owner in committed.items() if owner == d.id]
+        d.queue = held + list(path.get(d.id, []))
         if d.queue and d.state == DroneState.STANDBY:
             d.state = DroneState.IDLE  # the auction drew the reserve in
-    for t in incomplete:
+    for t in open_tasks:
         winner = assignment.get(t.id)
         if winner is None:
             if t.status != TaskStatus.ESCALATED:
