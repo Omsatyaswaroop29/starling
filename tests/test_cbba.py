@@ -4,7 +4,7 @@ import random
 import bench
 from starling import cbba, planner
 from starling.cbba import REWARD, AuctionTask, Bidder, bridge_graph, cbba_decentralized, ring_graph
-from starling.domain import Capability, DroneState, TaskStatus, default_fleet
+from starling.domain import Capability, Drone, DroneState, TaskStatus, Zone, default_fleet
 from starling.planner import auction_tasks, bidders, build_tasks
 from starling.spec import DEFAULT_SPEC
 
@@ -168,3 +168,19 @@ def test_recovery_never_escalates_a_task_a_live_unit_could_do():
         wrong += w
         bad += b
     assert (wrong, bad) == (0, 0), "escalation is only for work no surviving unit is capable of"
+
+
+def test_a_task_whose_bid_has_decayed_to_nothing_is_still_placed():
+    # 100 km away at 6 units/s: the time-discounted bid underflows to zero, so the
+    # auction itself leaves the task unbid. Low value is not grounds for escalation.
+    zones = {"NEAR": Zone("NEAR", "area", 10, 0, "near"), "FAR": Zone("FAR", "area", 100_000, 0, "far")}
+    fleet = [Drone(id="U0", caps=frozenset({Capability.SWEEP}), x=0, y=0)]
+    spec = {"tasks": [{"type": "sweep", "zone": "NEAR"}, {"type": "sweep", "zone": "FAR"}]}
+    valid = planner.validate_spec(spec, planner.world_context(fleet, zones))
+    raw, _ = cbba.cbba(planner.bidders(fleet), auction_tasks(build_tasks(valid), zones))
+    assert raw["T2"] is None, "precondition: the auction alone does not bid on it"
+
+    tasks = planner.plan(spec, fleet, zones)
+    assert [t.assigned_to for t in tasks] == ["U0", "U0"]
+    assert fleet[0].queue == ["T1", "T2"], "near task first, far task appended"
+    assert all(t.status == TaskStatus.QUEUED for t in tasks)

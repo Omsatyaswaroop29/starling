@@ -12,6 +12,7 @@ from collections.abc import Mapping
 
 from .cbba import REWARD, AuctionTask, Bidder, cbba
 from .domain import TASK_CAP, ZONES, Drone, DroneState, Task, TaskStatus, Zone
+from .metrics import route_time
 from .policy import EscalationPolicy
 from .spec import MissionSpec, SpecContext, context_for, validate_spec
 
@@ -48,6 +49,34 @@ def auction_tasks(tasks: list[Task], zones: Mapping[str, Zone] = ZONES) -> list[
     ]
 
 
+def _auction(units: list[Bidder],
+             jobs: list[AuctionTask]) -> tuple[dict[str, str | None], dict[str, list[str]]]:
+    """Run the CBBA auction, then place anything it left on the table.
+
+    A bid is a time-discounted reward, so on a long enough route it decays to
+    nothing and the task goes unbid. "Not worth much" is not a reason to hand
+    work to a human, so a leftover task that some unit is capable of is given to
+    whichever unit can fit it in soonest. After this, a task has no owner only
+    when no bidding unit has the capability."""
+    assignment, path = cbba(units, jobs)
+    by_id = {j.id: j for j in jobs}
+    leftover = [j for j in jobs if assignment[j.id] is None and any(j.cap in u.caps for u in units)]
+    for job in sorted(leftover, key=lambda j: (-j.reward, j.id)):
+        best = None  # (finish time of that unit's route, unit id, insert position)
+        for u in units:
+            if job.cap not in u.caps:
+                continue
+            for pos in range(len(path[u.id]) + 1):
+                route = path[u.id][:pos] + [job.id] + path[u.id][pos:]
+                finish = route_time((u.x, u.y), [(by_id[t].cx, by_id[t].cy) for t in route], u.speed)
+                if best is None or (finish, u.id, pos) < best:
+                    best = (finish, u.id, pos)
+        _, unit_id, pos = best
+        path[unit_id].insert(pos, job.id)
+        assignment[job.id] = unit_id
+    return assignment, path
+
+
 def plan(spec: MissionSpec | dict | str, drones: list[Drone],
          zones: Mapping[str, Zone] = ZONES) -> list[Task]:
     """Allocate a fresh mission. Mutates the drones' queues; returns the tasks.
@@ -62,7 +91,7 @@ def plan(spec: MissionSpec | dict | str, drones: list[Drone],
         d.state = DroneState.STANDBY if d.id in standby else DroneState.IDLE
         d.queue = []
     tasks = build_tasks(spec)
-    assignment, path = cbba(bidders(drones), auction_tasks(tasks, zones))
+    assignment, path = _auction(bidders(drones), auction_tasks(tasks, zones))
     by_drone = {d.id: d for d in drones}
     for unit_id, ordered in path.items():
         by_drone[unit_id].queue = list(ordered)
@@ -124,7 +153,7 @@ def reallocate(
     open_tasks = [t for t in incomplete if t.id not in committed]
 
     reserve_ids = {d.id for d in survivors if d.state == DroneState.STANDBY}
-    assignment, path = cbba(
+    assignment, path = _auction(
         bidders(survivors, include_standby=policy.activate_reserve),
         auction_tasks(open_tasks, zones),
     )
