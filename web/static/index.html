@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>STARLING mission control</title>
+<style>
+  /* Colour carries meaning here, the same meaning as in the README diagram:
+     violet = the language model had a hand in it, amber = a person has to decide.
+     Unit states also differ in shape, so nothing depends on hue alone. */
+  :root {
+    color-scheme: light;
+    --page: #ffffff; --panel: #f6f8fa; --line: #d1d9e0; --ink: #1f2328; --soft: #59636e;
+    --model: #6639ba; --model-wash: #f3eefc;
+    --human: #7d4e00; --human-line: #bf8700; --human-wash: #fff8c5;
+    --enroute: #0969da; --working: #1a7f37; --down: #cf222e; --idle: #59636e;
+    --zone: #eef1f4; --zone-hazard: #ffebe9; --focus: #0969da;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --page: #0d1117; --panel: #151b23; --line: #3d444d; --ink: #f0f6fc; --soft: #9198a1;
+      --model: #c297ff; --model-wash: #211a33;
+      --human: #e3b341; --human-line: #9e6a03; --human-wash: #2e2511;
+      --enroute: #4493f8; --working: #3fb950; --down: #f85149; --idle: #9198a1;
+      --zone: #1c232c; --zone-hazard: #2d1618; --focus: #4493f8;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { font-size: 15px; }
+  body {
+    margin: 0; background: var(--page); color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+    line-height: 1.45; font-variant-numeric: tabular-nums;
+  }
+  .shell { max-width: 1240px; margin: 0 auto; padding: 20px 20px 32px; }
+
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; margin-bottom: 16px; }
+  h1 { font-size: 1.35rem; font-weight: 650; letter-spacing: 0.01em; margin: 0; }
+  .where { color: var(--soft); font-size: 0.93rem; }
+  .clock { margin-left: auto; display: flex; flex-wrap: wrap; gap: 2px 16px; font-size: 0.93rem; color: var(--soft); }
+  .clock strong { color: var(--ink); font-weight: 600; }
+
+  h2 { font-size: 0.93rem; font-weight: 600; margin: 0 0 8px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+
+  /* command bar */
+  form { display: flex; flex-wrap: wrap; gap: 8px; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  input[type=text] {
+    flex: 1 1 320px; min-width: 0; font: inherit; color: var(--ink); background: var(--page);
+    border: 1px solid var(--line); border-radius: 7px; padding: 8px 11px;
+  }
+  button {
+    font: inherit; font-weight: 550; color: var(--ink); background: var(--page);
+    border: 1px solid var(--line); border-radius: 7px; padding: 8px 14px; cursor: pointer;
+  }
+  button:hover { border-color: var(--soft); }
+  button.primary { background: var(--ink); color: var(--page); border-color: var(--ink); }
+  button.small { padding: 3px 9px; font-size: 0.87rem; font-weight: 500; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .note { min-height: 1.45em; margin: 9px 0 0; font-size: 0.93rem; color: var(--soft); }
+  .note.model { color: var(--model); }
+  .note.problem { color: var(--down); }
+
+  .grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr); gap: 16px; margin-top: 16px; }
+  .main, .side { display: grid; gap: 16px; align-content: start; }
+  @media (max-width: 900px) {
+    .grid { grid-template-columns: 1fr; }
+    .side { order: -1; }          /* on a narrow screen, what needs a person comes before the map */
+    .clock { margin-left: 0; }
+  }
+
+  /* map */
+  .map { padding: 0; overflow: hidden; }
+  .map svg { display: block; width: 100%; height: auto; }
+  .zone { fill: var(--zone); stroke: var(--line); }
+  .zone.hazard { fill: var(--zone-hazard); }
+  .zone.staging { fill: none; stroke-dasharray: 5 4; }
+  .zone-name { fill: var(--soft); font-size: 12px; }
+  .route { stroke-width: 1.3; stroke-dasharray: 3 4; fill: none; opacity: 0.75; }
+  .unit-name { fill: var(--ink); font-size: 12.5px; font-weight: 600; }
+  .unit-doing { fill: var(--soft); font-size: 11.5px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 9px 16px 11px; border-top: 1px solid var(--line);
+            font-size: 0.87rem; color: var(--soft); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend svg { width: 14px; height: 14px; }
+
+  /* needs a person: the one loud thing on the page, and only when it has something to say */
+  .desk.waiting { background: var(--human-wash); border-color: var(--human-line); }
+  .desk.waiting h2 { color: var(--human); }
+  .desk ul { margin: 0; padding: 0; list-style: none; }
+  .desk li { padding: 7px 0; border-top: 1px solid var(--human-line); }
+  .desk li:first-child { border-top: 0; padding-top: 0; }
+  .desk .what { font-weight: 600; }
+  .quiet { color: var(--soft); margin: 0; font-size: 0.93rem; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 0.93rem; }
+  th { text-align: left; font-weight: 500; color: var(--soft); padding: 0 8px 6px 0; }
+  td { padding: 6px 8px 6px 0; border-top: 1px solid var(--line); vertical-align: middle; }
+  td:last-child, th:last-child { padding-right: 0; text-align: right; }
+  .state { display: inline-flex; align-items: center; gap: 6px; }
+  .state svg { width: 12px; height: 12px; flex: none; }
+  .bar { display: inline-block; width: 64px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden;
+         vertical-align: middle; margin-right: 6px; }
+  .bar i { display: block; height: 100%; background: var(--working); }
+  .escalated { color: var(--human); font-weight: 600; }
+  .lost { color: var(--down); }
+
+  .log ol { margin: 0; padding: 0; list-style: none; max-height: 232px; overflow-y: auto; font-size: 0.9rem; }
+  .log li { padding: 2px 0; color: var(--soft); white-space: pre-wrap; }
+  .log li.loss { color: var(--down); }
+  .log li.escalation { color: var(--human); font-weight: 600; }
+  .log li.done { color: var(--ink); }
+</style>
+</head>
+<body>
+<div class="shell">
+
+  <header>
+    <h1>STARLING mission control</h1>
+    <span class="where">Simulated fleet. Local only: this page and the orchestrator have no authentication.</span>
+    <span class="clock" id="clock" aria-live="polite"></span>
+  </header>
+
+  <section class="panel" aria-label="Start a mission">
+    <form id="start">
+      <label class="sr" for="command">Mission command</label>
+      <input id="command" type="text" autocomplete="off"
+             placeholder="Describe the mission, or leave empty for the default: sweep the four blocks, thermal on the collapse, map the corridor, one in reserve">
+      <button class="primary" type="submit">Start mission</button>
+    </form>
+    <p class="note" id="note" role="status"></p>
+  </section>
+
+  <div class="grid">
+    <div class="main">
+      <section class="panel map" aria-label="Fleet map">
+        <svg id="map" viewBox="130 120 700 480" role="img" aria-label="Map of zones and unit positions"></svg>
+        <div class="legend" id="legend"></div>
+      </section>
+
+      <section class="panel log" aria-label="Event log">
+        <h2>Event log</h2>
+        <ol id="log"></ol>
+      </section>
+    </div>
+
+    <div class="side">
+      <section class="panel desk" id="desk" aria-live="polite">
+        <h2 id="desk-title">Needs a person</h2>
+        <div id="desk-body"></div>
+      </section>
+
+      <section class="panel">
+        <h2>Units</h2>
+        <table>
+          <thead><tr><th>Unit</th><th>State</th><th>Battery</th><th>Doing</th><th><span class="sr">Action</span></th></tr></thead>
+          <tbody id="units"></tbody>
+        </table>
+      </section>
+
+      <section class="panel">
+        <h2>Tasks</h2>
+        <table>
+          <thead><tr><th>Task</th><th>Where</th><th>Unit</th><th>Progress</th></tr></thead>
+          <tbody id="tasks"></tbody>
+        </table>
+      </section>
+    </div>
+  </div>
+
+</div>
+
+<script>
+"use strict";
+// Everything that comes from the server is written with textContent or as an
+// attribute value. Nothing from the server is ever parsed as HTML.
+const SVG = "http://www.w3.org/2000/svg";
+const STATES = {
+  idle:    {label: "Idle",     colour: "var(--idle)"},
+  enroute: {label: "En route", colour: "var(--enroute)"},
+  working: {label: "Working",  colour: "var(--working)"},
+  standby: {label: "Reserve",  colour: "var(--idle)"},
+  down:    {label: "Lost",     colour: "var(--down)"},
+};
+let zones = [];
+let lastLogLength = -1;
+
+function el(tag, attrs = {}, text) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function svg(tag, attrs = {}, text) {
+  const node = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+// One glyph per state, drawn around (cx, cy). Shape differs as well as colour.
+function glyph(state, cx, cy, r) {
+  const c = (STATES[state] || STATES.idle).colour;
+  const g = svg("g");
+  if (state === "down") {
+    const d = r * 0.8;
+    g.append(svg("path", {d: `M${cx - d} ${cy - d} L${cx + d} ${cy + d} M${cx + d} ${cy - d} L${cx - d} ${cy + d}`,
+                          stroke: c, "stroke-width": r * 0.42, "stroke-linecap": "round"}));
+  } else if (state === "standby") {
+    g.append(svg("circle", {cx, cy, r: r * 0.8, fill: "none", stroke: c, "stroke-width": r * 0.34}));
+  } else if (state === "working") {
+    g.append(svg("circle", {cx, cy, r: r * 1.35, fill: "none", stroke: c, "stroke-width": r * 0.22}));
+    g.append(svg("circle", {cx, cy, r: r * 0.72, fill: c}));
+  } else if (state === "enroute") {
+    g.append(svg("path", {d: `M${cx} ${cy - r} L${cx + r * 0.9} ${cy + r * 0.8} L${cx - r * 0.9} ${cy + r * 0.8} Z`, fill: c}));
+  } else {
+    g.append(svg("circle", {cx, cy, r: r * 0.8, fill: c}));
+  }
+  return g;
+}
+function glyphIcon(state) {
+  const s = svg("svg", {viewBox: "0 0 14 14", "aria-hidden": "true"});
+  s.append(glyph(state, 7, 7, 4.6));
+  return s;
+}
+
+function drawLegend() {
+  const legend = document.getElementById("legend");
+  for (const [state, info] of Object.entries(STATES)) {
+    const item = el("span");
+    item.append(glyphIcon(state), document.createTextNode(info.label));
+    legend.append(item);
+  }
+}
+
+function drawMap(s) {
+  const map = document.getElementById("map");
+  const layer = svg("g");
+  const zoneById = Object.fromEntries(zones.map(z => [z.id, z]));
+  for (const z of zones) {
+    const w = z.kind === "block" ? 104 : (z.kind === "staging" ? 300 : 116), h = z.kind === "staging" ? 64 : 76;
+    layer.append(svg("rect", {class: `zone ${z.kind}`, x: z.x - w / 2, y: z.y - h / 2, width: w, height: h, rx: 9}));
+    layer.append(svg("text", {class: "zone-name", x: z.x - w / 2 + 9, y: z.y - h / 2 + 18}, z.label));
+  }
+  const taskById = Object.fromEntries(s.tasks.map(t => [t.id, t]));
+  for (const d of s.drones) {
+    const colour = (STATES[d.state] || STATES.idle).colour;
+    const task = taskById[d.current_task];
+    const target = task && zoneById[task.zone];
+    if (target && d.state === "enroute") {
+      layer.append(svg("path", {class: "route", d: `M${d.x} ${d.y} L${target.x} ${target.y}`, stroke: colour}));
+    }
+    layer.append(glyph(d.state, d.x, d.y, 8));
+    layer.append(svg("text", {class: "unit-name", x: d.x + 14, y: d.y - 2}, d.id));
+    const doing = d.state === "down" ? "lost" : (task ? `${task.type} at ${task.zone}` : (STATES[d.state] || STATES.idle).label.toLowerCase());
+    layer.append(svg("text", {class: "unit-doing", x: d.x + 14, y: d.y + 12}, doing));
+  }
+  map.replaceChildren(layer);
+}
+
+function drawDesk(s) {
+  const desk = document.getElementById("desk");
+  const body = document.getElementById("desk-body");
+  const waiting = s.escalations.length;
+  desk.classList.toggle("waiting", waiting > 0);
+  document.getElementById("desk-title").textContent = waiting ? `Needs a person (${waiting})` : "Needs a person";
+  if (!waiting) {
+    body.replaceChildren(el("p", {class: "quiet"}, s.tasks.length
+      ? "Nothing is waiting on you. The fleet is handling it."
+      : "Nothing yet. Work the fleet cannot do on its own will be listed here with the reason."));
+    return;
+  }
+  const taskById = Object.fromEntries(s.tasks.map(t => [t.id, t]));
+  const list = el("ul");
+  for (const line of s.escalations) {
+    const [id, ...rest] = line.split(": ");
+    const t = taskById[id];
+    const item = el("li");
+    item.append(el("div", {class: "what"}, t ? `${id}: ${t.type} at ${t.zone}` : id), el("div", {}, rest.join(": ") || line));
+    list.append(item);
+  }
+  body.replaceChildren(list);
+}
+
+function drawUnits(s) {
+  const rows = s.drones.map(d => {
+    const tr = el("tr");
+    const state = el("span", {class: "state" + (d.state === "down" ? " lost" : "")});
+    state.append(glyphIcon(d.state), document.createTextNode((STATES[d.state] || STATES.idle).label));
+    const stateCell = el("td"); stateCell.append(state);
+    const action = el("td");
+    if (d.state !== "down") {
+      const b = el("button", {class: "small", type: "button", "aria-label": `Simulate loss of ${d.id}`}, "Simulate loss");
+      b.disabled = s.phase !== "running";
+      b.addEventListener("click", () => simulateLoss(d.id));
+      action.append(b);
+    }
+    tr.append(el("td", {}, d.id), stateCell, el("td", {}, d.state === "down" ? "" : `${d.battery.toFixed(0)}%`),
+              el("td", {}, d.current_task || ""), action);
+    return tr;
+  });
+  document.getElementById("units").replaceChildren(...rows);
+}
+
+function drawTasks(s) {
+  const body = document.getElementById("tasks");
+  if (!s.tasks.length) {
+    const td = el("td", {colspan: "4", class: "quiet"}, "No mission yet. Start one above.");
+    td.style.textAlign = "left";
+    const tr = el("tr"); tr.append(td);
+    body.replaceChildren(tr);
+    return;
+  }
+  body.replaceChildren(...s.tasks.map(t => {
+    const tr = el("tr");
+    const progress = el("td");
+    if (t.status === "escalated") {
+      progress.append(el("span", {class: "escalated"}, "Needs a person"));
+    } else if (t.status === "done") {
+      progress.textContent = "Done";
+    } else {
+      const bar = el("span", {class: "bar", role: "img", "aria-label": `${Math.round(t.progress)} percent`});
+      const fill = el("i"); fill.style.width = `${Math.max(0, Math.min(100, t.progress))}%`;
+      bar.append(fill);
+      progress.append(bar, document.createTextNode(`${Math.round(t.progress)}%`));
+    }
+    tr.append(el("td", {}, `${t.id} ${t.type}`), el("td", {}, t.zone), el("td", {}, t.assigned_to || ""), progress);
+    return tr;
+  }));
+}
+
+function drawLog(s) {
+  if (s.log.length === lastLogLength) return;
+  lastLogLength = s.log.length;
+  const list = document.getElementById("log");
+  if (!s.log.length) {
+    list.replaceChildren(el("li", {}, "Events appear here once a mission starts."));
+    return;
+  }
+  list.replaceChildren(...s.log.slice(-80).map(line => {
+    const kind = line.includes("ESCALATION") || line.includes("ESCALATED") ? "escalation"
+               : line.includes("LOST") || line.includes("REJECTED") ? "loss"
+               : line.includes("DONE") || line.includes("MISSION") ? "done" : "";
+    return el("li", kind ? {class: kind} : {}, line);
+  }));
+  list.scrollTop = list.scrollHeight;
+}
+
+function drawClock(s) {
+  const clock = document.getElementById("clock");
+  const names = {idle: "No mission", running: "Running", complete: "Complete", escalated: "Ended, needs a person"};
+  if (!s.connected) {
+    clock.replaceChildren(el("strong", {class: "lost"}, "Orchestrator not reachable"),
+                          el("span", {}, `Start it with: make orchestrator (${s.orchestrator})`));
+    return;
+  }
+  const done = s.tasks.filter(t => t.status === "done").length;
+  const parts = [el("strong", {}, names[s.phase] || s.phase)];
+  if (s.tasks.length) {
+    parts.push(el("span", {}, `${done} of ${s.tasks.length} tasks done`), el("span", {}, `${s.elapsed.toFixed(1)} s elapsed`));
+  }
+  clock.replaceChildren(...parts);
+}
+
+function render(s) { drawClock(s); drawMap(s); drawDesk(s); drawUnits(s); drawTasks(s); drawLog(s); }
+
+function say(text, kind) {
+  const note = document.getElementById("note");
+  note.textContent = text;
+  note.className = "note" + (kind ? " " + kind : "");
+}
+
+async function post(path, payload) {
+  const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)});
+  return [r.ok, await r.json()];
+}
+
+async function startMission(event) {
+  event.preventDefault();
+  const command = document.getElementById("command").value;
+  say("Starting…");
+  try {
+    const [ok, body] = await post("/start", {nl: command});
+    if (!ok) { say(`Not started: ${body.error}`, "problem"); return; }
+    if (body.llm_error) say(`Started with ${body.tasks} tasks. The model call failed (${body.llm_error}), so the rules parser read the command.`, "problem");
+    else if (body.source === "llm") say(`Started with ${body.tasks} tasks. The command was read by the language model and validated.`, "model");
+    else if (body.source === "rules") say(`Started with ${body.tasks} tasks. The command was read by the rules parser and validated.`);
+    else say(`Started the default mission with ${body.tasks} tasks.`);
+  } catch (e) {
+    say("Not started: the dashboard server did not answer.", "problem");
+  }
+}
+
+async function simulateLoss(unit) {
+  try {
+    const [ok, body] = await post("/fault", {drone_id: unit});
+    if (!ok || !body.ok) say(`${unit} could not be marked lost.`, "problem");
+  } catch (e) {
+    say("The dashboard server did not answer.", "problem");
+  }
+}
+
+async function poll() {
+  try {
+    const r = await fetch("/state");
+    render(await r.json());
+  } catch (e) { /* the server is restarting; keep the last picture and try again */ }
+  setTimeout(poll, 300);
+}
+
+async function boot() {
+  drawLegend();
+  document.getElementById("start").addEventListener("submit", startMission);
+  try {
+    zones = (await (await fetch("/config")).json()).zones;
+  } catch (e) { zones = []; }
+  poll();
+}
+boot();
+</script>
+</body>
+</html>
