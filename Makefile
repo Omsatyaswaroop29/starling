@@ -1,6 +1,6 @@
 PY ?= python3
 
-.PHONY: install install-dev demo proto test lint bench eval eval-llm check orchestrator agents stop-agents dashboard clean
+.PHONY: install install-dev demo proto test lint bench eval eval-llm eval-llm-smoke check orchestrator agents stop-agents dashboard clean
 
 install:
 	$(PY) -m pip install -r requirements.txt
@@ -33,11 +33,20 @@ RULES_BASELINE ?= 0.42
 eval:
 	$(PY) -m evals.run_intent_eval --min-pass $(RULES_BASELINE)
 
-# same cases through Claude. Needs ANTHROPIC_API_KEY. Model: STARLING_MODEL (default claude-haiku-5-5).
+# same cases through a language model. Configure one first (see starling/providers.py):
+#   ANTHROPIC_API_KEY                                  Claude
+#   GEMINI_API_KEY                                     Gemini (a free key from Google AI Studio works)
+#   STARLING_PROVIDER=ollama STARLING_MODEL=<model>    a model running on this machine, no key
+# EVAL_PAUSE waits between cases; free tiers are limited per minute, e.g. `make eval-llm EVAL_PAUSE=5`.
+EVAL_PAUSE ?= 0
 eval-llm:
-	$(PY) -m evals.run_intent_eval --parser llm --json evals/results/llm.json
+	$(PY) -m evals.run_intent_eval --parser llm --pause $(EVAL_PAUSE) --json evals/results/llm.json
 	@echo
 	$(PY) -m starling.llm_log
+
+# three cases only: check the key, the model id and the request shape before spending quota
+eval-llm-smoke:
+	$(PY) -m evals.run_intent_eval --parser llm --limit 3 --pause $(EVAL_PAUSE)
 
 # everything CI runs
 check: lint test bench eval demo

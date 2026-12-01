@@ -15,10 +15,9 @@ recovery and escalation code is the same code the gRPC orchestrator runs.
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 
-from . import intent, world
+from . import intent, providers, world
 from .domain import DroneState, TaskStatus, default_fleet
 from .planner import plan, reallocate
 from .spec import SpecError
@@ -62,10 +61,8 @@ def run(command: str = DEFAULT_COMMAND, losses: list[str] | None = None, out=pri
 
     if result.llm_error:
         out(f"           model call failed ({result.llm_error}); the rules parser took over")
-    who = "Claude" if result.source == "llm" else "rules parser"
-    keyless = result.source == "rules" and not os.environ.get("ANTHROPIC_API_KEY")
-    hint = "  (set ANTHROPIC_API_KEY to use Claude)" if keyless else ""
-    out(f"parsed by  {who}{hint}")
+    hint = "" if providers.configured() else "  (no model configured; see \"Choosing a model\" in the README)"
+    out(f"parsed by  {result.parsed_by}{hint}")
     reserve = ", ".join(result.spec.standby) or "none"
     out(f"spec       {len(tasks)} tasks, reserve: {reserve}  [schema-validated]\n")
 

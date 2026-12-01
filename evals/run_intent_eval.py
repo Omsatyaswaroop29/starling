@@ -4,7 +4,8 @@ Runs every case in evals/intent_cases.jsonl through a parser and scores the
 result against the expected spec (or the expected refusal).
 
     python -m evals.run_intent_eval                 # rules parser: no key, deterministic, runs in CI
-    python -m evals.run_intent_eval --parser llm    # Claude; needs ANTHROPIC_API_KEY
+    python -m evals.run_intent_eval --parser llm    # the configured model (see starling/providers.py)
+    python -m evals.run_intent_eval --parser llm --limit 3 --pause 5   # a cheap first try on a rate-limited key
     python -m evals.run_intent_eval --min-pass 0.4  # exit 1 if the pass rate is below 40%
     python -m evals.run_intent_eval --json out.json # write every case result
 
@@ -17,9 +18,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
-import importlib.util
 import json
-import os
 import sys
 import time
 from collections.abc import Callable
@@ -27,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from starling import intent, llm_log
+from starling import intent, llm_log, providers
 from starling.intent import IntentError, LLMCall
 from starling.spec import MissionSpec, validate_spec
 
@@ -157,24 +156,26 @@ def score(results: list[CaseResult]) -> dict:
     }
 
 
-def run(parser: Parser, cases: list[dict] | None = None) -> tuple[list[CaseResult], dict]:
-    results = [run_case(case, parser) for case in (cases if cases is not None else load_cases())]
+def run(parser: Parser, cases: list[dict] | None = None, pause: float = 0.0,
+        sleep=time.sleep) -> tuple[list[CaseResult], dict]:
+    """Score `parser` on the cases. `pause` waits between cases, for per-minute rate limits."""
+    results = []
+    for i, case in enumerate(cases if cases is not None else load_cases()):
+        if pause and i:
+            sleep(pause)
+        results.append(run_case(case, parser))
     return results, score(results)
 
 
 # ----------------------------------- parsers -----------------------------------
-def sdk_available() -> bool:
-    return importlib.util.find_spec("anthropic") is not None
-
-
 def rules_parser(command: str) -> tuple[MissionSpec, tuple[LLMCall, ...]]:
     return intent.parse_rules(command), ()
 
 
-def llm_parser(model: str | None = None, client=None) -> Parser:
+def llm_parser(model: str | None = None, client=None, provider=None) -> Parser:
     def parse(command: str) -> tuple[MissionSpec, tuple[LLMCall, ...]]:
         # parse_llm, not parse: no rules fallback, so a model failure is visible as a failure
-        return intent.parse_llm(command, client=client, model=model)
+        return intent.parse_llm(command, client=client, model=model, provider=provider)
     return parse
 
 
@@ -220,11 +221,23 @@ def report(label: str, results: list[CaseResult], s: dict, show_failures: bool =
     return "\n".join(out)
 
 
+NOT_CONFIGURED = """--parser llm needs a model. Set one of:
+  ANTHROPIC_API_KEY                                   Claude
+  GEMINI_API_KEY                                      Gemini; a free key from Google AI Studio works
+  STARLING_PROVIDER=ollama STARLING_MODEL=<model>     a model running on this machine, no key
+  STARLING_BASE_URL=<url> STARLING_MODEL=<model>      any OpenAI-compatible endpoint (OPENAI_API_KEY if it needs one)"""
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Score the intent -> spec step against the golden cases.")
     ap.add_argument("--parser", choices=("rules", "llm"), default="rules")
-    ap.add_argument("--model",
-                    help=f"model id for --parser llm (default: ${intent.MODEL_ENV} or {intent.DEFAULT_MODEL})")
+    ap.add_argument("--provider", help=f"anthropic, gemini, ollama or openai (default: ${providers.PROVIDER_ENV}, "
+                                       "or inferred from which key is set)")
+    ap.add_argument("--model", help=f"model id for --parser llm (default: ${providers.MODEL_ENV}, "
+                                    "or the provider's default)")
+    ap.add_argument("--limit", type=int, metavar="N", help="run only the first N cases (a cheap smoke test)")
+    ap.add_argument("--pause", type=float, default=0.0, metavar="SECONDS",
+                    help="wait between cases, to stay under a per-minute rate limit")
     ap.add_argument("--min-pass", type=float, metavar="RATE",
                     help="exit 1 if the pass rate is below this (0-1)")
     ap.add_argument("--json", type=Path, metavar="PATH",
@@ -233,18 +246,23 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     if args.parser == "llm":
-        if not os.environ.get("ANTHROPIC_API_KEY"):
-            print("--parser llm needs ANTHROPIC_API_KEY in the environment", file=sys.stderr)
+        if not (args.provider or providers.configured()):
+            print(NOT_CONFIGURED, file=sys.stderr)
             return 2
-        if not sdk_available():
-            print("--parser llm needs the Anthropic SDK: pip install -r requirements-llm.txt", file=sys.stderr)
+        try:
+            llm = providers.resolve(args.provider, args.model)
+        except providers.ProviderError as e:
+            print(f"--parser llm: {e}", file=sys.stderr)
             return 2
-        model = args.model or os.environ.get(intent.MODEL_ENV) or intent.DEFAULT_MODEL
-        label, parser = f"llm ({model})", llm_parser(model)
+        label, parser = f"{llm.name}: {llm.model}", llm_parser(provider=llm)
     else:
         label, parser = "rules (deterministic keyword parser)", rules_parser
 
-    results, summary = run(parser)
+    cases = load_cases()
+    if args.limit:
+        cases = cases[:args.limit]
+        label += f", first {len(cases)} cases only"
+    results, summary = run(parser, cases, pause=args.pause)
     print(report(label, results, summary, show_failures=not args.quiet))
 
     if args.json:

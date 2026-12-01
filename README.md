@@ -47,7 +47,7 @@ One run shows planning, recovery and the escalation boundary:
 
 ```text
 command    "Sweep the four blocks, run thermal over the collapse, map the corridor, keep one on standby."
-parsed by  rules parser  (set ANTHROPIC_API_KEY to use Claude)
+parsed by  rules parser  (no model configured; see "Choosing a model" in the README)
 spec       6 tasks, reserve: DELTA  [schema-validated]
 
 plan  (CBBA auction; no unit is named in the planner)
@@ -89,9 +89,10 @@ Read this before the results.
 - **Local only, no authentication.** The gRPC orchestrator and the dashboard bind to `127.0.0.1` and have
   no authentication and no TLS. Anyone who can reach the ports can start missions and mark units lost.
   Do not pass `--host 0.0.0.0` on a network you do not control.
-- **The model has not been measured yet.** The eval numbers below come from the deterministic rules
-  parser. The Claude path is exercised in tests through the real SDK with the HTTP layer faked; it has
-  not been scored against the live API in this README.
+- **No model has been measured yet.** The eval numbers below come from the deterministic rules parser.
+  The Claude path is tested through the real SDK with the HTTP layer faked, and the OpenAI-compatible
+  path against a local server that speaks the same API. Neither has been scored against a live provider
+  in this README.
 - **One coordinator.** The auction runs inside the orchestrator, which is a single point of failure. A
   variant that needs only neighbour-to-neighbour messages is implemented and tested as an algorithm
   (`cbba_decentralized`), but the agent processes do not run it.
@@ -143,14 +144,16 @@ exact match of the task set and the standby set, or a refusal where one is expec
 | Parser | Pass | Canonical | Paraphrase | Named zones | Exclusions | Should refuse |
 |---|---|---|---|---|---|---|
 | Rules (deterministic keywords) | **21 / 50 (42%)** | 5 / 5 | 7 / 8 | 0 / 9 | 0 / 6 | 6 / 10 |
-| Claude (`make eval-llm`) | not yet run | | | | | |
+| A language model (`make eval-llm`) | not yet run | | | | | |
 
 The rules parser is the floor, and the table shows why a model is needed: it cannot tell "sweep block 2"
 from "sweep the blocks", and it sweeps for "do not sweep". CI fails if it drops below 21.
 
-`make eval-llm` runs the same cases through Claude (it needs `ANTHROPIC_API_KEY` and
-`pip install -r requirements-llm.txt`). In that mode the rules fallback is off, so a failed model call is a
-failed case. It also reports call count, repair turns, failure rate, p50 and p95 latency, tokens and cost.
+`make eval-llm` runs the same cases through whichever model is configured (see
+[Choosing a model](#choosing-a-model)). In that mode the rules fallback is off, so a failed model call is a
+failed case. It also reports call count, repair turns, failure rate, p50 and p95 latency, tokens and cost,
+which is what you need to compare one model with another on the same task. `make eval-llm-smoke` runs
+three cases first, to check the key and the model id before spending quota.
 
 ### Every model call is logged
 
@@ -159,9 +162,9 @@ Each request to the model appends one JSON line to `logs/llm_calls.jsonl`, wheth
 | Field | Meaning |
 |---|---|
 | `ts`, `parse_id`, `attempt` | When, which command, and whether this was the first try or a repair turn |
-| `model`, `stop_reason` | What was called and why it stopped |
+| `provider`, `model`, `stop_reason` | What was called and why it stopped |
 | `outcome` | `ok`, `rejected`, `schema_invalid`, `no_tool_call` or `api_error` |
-| `latency_ms`, `input_tokens`, `output_tokens` | Measured per call |
+| `latency_ms`, `input_tokens`, `output_tokens`, `retries` | Measured per call; `retries` counts rate-limit retries |
 | `cost_usd` | From list prices, overridable; unknown is reported as unknown, never as zero |
 | `error`, `command` | The failure detail, and the input that caused it |
 
@@ -172,16 +175,38 @@ tokens and cost.
 
 The model does one thing: turn a command into a spec. It never assigns units or plans routes.
 
-- **Strict tools.** Claude is given two tools with `strict: true`: `submit_mission_spec`, whose schema
-  enumerates the zones, task types and units that exist, and `reject_command`. It cannot name something
-  that is not in the world, and it has a structured way to say no.
-- **Validation after the model.** Rules a JSON schema cannot express (no duplicate tasks, not every unit
-  on standby) are checked by the same validator every other source of a spec goes through.
-- **One repair turn.** A spec that breaks such a rule is sent back once with the exact problems.
+- **Two tools, one of which is "no".** The model gets `submit_mission_spec`, whose schema enumerates the
+  zones, task types and units that exist, and `reject_command`, a structured way to decline.
+- **Validation after the model.** Whatever comes back goes through the same validator as every other
+  source of a spec. It rejects anything the schema did not prevent, and rules a schema cannot express (no
+  duplicate tasks, not every unit on standby).
+- **One repair turn.** A spec that fails validation is sent back once with the exact problems.
 - **No silent fallback.** If the call fails, the failure is logged, returned to the caller and shown to
   the operator, and the rules parser takes over. If the model refuses, that is final.
-- **Model choice.** The default is `claude-haiku-5-5`: extraction into a closed schema is small-model
-  work. Set `STARLING_MODEL` to change it. The eval is how to check a change.
+
+### Choosing a model
+
+The intent step is not tied to one vendor. `starling/providers.py` has two implementations behind one
+interface, selected from the environment:
+
+| To use | Set | Default model |
+|---|---|---|
+| Claude | `ANTHROPIC_API_KEY` (and `pip install -r requirements-llm.txt`) | `claude-haiku-5-5` |
+| Gemini | `GEMINI_API_KEY` | `gemini-3.8-flash` |
+| A model on your own machine, via Ollama | `STARLING_PROVIDER=ollama` and `STARLING_MODEL` | none; you choose |
+| Any OpenAI-compatible endpoint | `STARLING_BASE_URL` and `STARLING_MODEL` (`OPENAI_API_KEY` if it needs one) | none; you choose |
+
+`STARLING_MODEL` overrides the default, and `STARLING_PROVIDER` picks one when several keys are set.
+
+- **Claude** is called through the Anthropic SDK with `strict: true` tools, so the tool input is
+  constrained to the schema while it is generated.
+- **Everything else** goes through the OpenAI chat-completions API with function tools, using only the
+  standard library. That covers Gemini, which Google offers a free tier for, hosted open-weight models,
+  and a self-hosted model with no key at all. The local model must support tool calling.
+- Rate limits and server errors are retried with backoff, honouring `Retry-After`. For a free tier with a
+  per-minute limit, `make eval-llm EVAL_PAUSE=5` waits between cases.
+- Small models are the starting point: this is extraction into a closed schema. The eval is how to check
+  that choice instead of assuming it.
 
 ## Distributed mode and the dashboard
 
@@ -207,7 +232,7 @@ Both servers are for local use only. See the limitations above.
 
 ## Tests and CI
 
-`make check` runs what CI runs on Python 3.10, 3.12 and 3.13: lint, 138 tests, a benchmark smoke run, the
+`make check` runs what CI runs on Python 3.10, 3.12 and 3.13: lint, 163 tests, a benchmark smoke run, the
 eval gate and the demo.
 
 - The planner, auction, recovery, escalation policy and failure detector are tested directly, including
@@ -215,6 +240,8 @@ eval gate and the demo.
 - The spec validator is tested on every rejection reason.
 - The model path runs through the real Anthropic SDK with only the HTTP transport replaced: a valid
   tool call, a refusal, a repaired spec, an API error and a text-only reply.
+- The OpenAI-compatible provider is tested over real HTTP against a local server: the request shape, the
+  same reply cases, malformed arguments, rate-limit retries and an unreachable endpoint.
 - Five tests run the orchestrator and four agents over real gRPC, and twelve run the dashboard over real
   HTTP.
 - The eval harness is itself tested: gold specs validate, a perfect parser scores 100%, and a crashing
@@ -227,7 +254,8 @@ eval gate and the demo.
 ```text
 starling/            the core, with no network code
   spec.py            typed mission spec and validation
-  intent.py          command -> spec: Claude with strict tools, and the rules parser
+  intent.py          command -> spec: a model with two tools, and the rules parser
+  providers.py       Claude, and any OpenAI-compatible endpoint (Gemini, hosted or local open models)
   llm_log.py         JSONL log of every model call
   planner.py         spec -> tasks -> allocation; recovery after a loss
   cbba.py            the CBBA auction, and the neighbour-gossip variant
@@ -242,7 +270,7 @@ web/                 dashboard: an HTTP bridge and one static page
 evals/               golden cases and the eval runner
 bench.py             allocation and recovery benchmarks
 proto/               the gRPC contract
-tests/               138 tests
+tests/               163 tests
 docs/                design notes with references, and the diagram source
 ```
 

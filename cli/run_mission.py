@@ -50,12 +50,12 @@ def main():
             spec_json = fh.read()  # validated by the orchestrator against its fleet
     else:
         try:
-            result = intent.parse(args.nl)  # Claude if ANTHROPIC_API_KEY is set, else the rules parser
+            result = intent.parse(args.nl)  # the configured model if there is one, else the rules parser
         except intent.IntentError as e:
             sys.exit(f"could not turn that into a mission: {e}")
         if result.llm_error:
             print(f"model call failed ({result.llm_error}); used the rules parser instead", flush=True)
-        print(f"intent parsed by: {result.source}", flush=True)
+        print(f"intent parsed by: {result.parsed_by}", flush=True)
         spec_json = result.spec.model_dump_json()
     print("mission spec:", spec_json, flush=True)
 

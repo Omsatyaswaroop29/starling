@@ -1,5 +1,6 @@
 """The eval harness itself: the golden set is well-formed and the scoring is right."""
 import json
+import sys
 
 import pytest
 
@@ -115,9 +116,21 @@ def test_llm_mode_refuses_to_run_without_a_key(monkeypatch, capsys):
 
 def test_llm_mode_refuses_to_run_without_the_sdk(monkeypatch, capsys):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    monkeypatch.setattr(ev, "sdk_available", lambda: False)
+    monkeypatch.setitem(sys.modules, "anthropic", None)  # makes `import anthropic` fail
     assert ev.main(["--parser", "llm"]) == 2
     assert "requirements-llm.txt" in capsys.readouterr().err
+
+
+def test_limit_runs_only_the_first_cases_and_says_so(capsys):
+    assert ev.main(["--limit", "3", "--quiet"]) == 0
+    out = capsys.readouterr().out
+    assert "first 3 cases only" in out and "PASS  3/3" in out
+
+
+def test_pause_waits_between_cases_but_not_before_the_first():
+    waits = []
+    ev.run(ev.rules_parser, CASES[:4], pause=2.5, sleep=waits.append)
+    assert waits == [2.5, 2.5, 2.5]
 
 
 # model mode, end to end through the real SDK with a scripted transport
