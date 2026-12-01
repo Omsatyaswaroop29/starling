@@ -1,6 +1,10 @@
 PY ?= python3
 
-.PHONY: proto test lint bench eval eval-llm check orchestrator agents dashboard clean
+.PHONY: demo proto test lint bench eval eval-llm check orchestrator agents dashboard clean
+
+# the whole loop in one process, about a second, no key and no network
+demo:
+	$(PY) -m starling.demo
 
 # generate gRPC stubs (mission_pb2.py, mission_pb2_grpc.py) at repo root
 proto:
