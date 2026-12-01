@@ -11,8 +11,8 @@ from __future__ import annotations
 import math
 import random
 
-from starling import cbba, metrics
-from starling.cbba import REWARD, _Ag, _Tk
+from starling import metrics, planner
+from starling.cbba import REWARD, AuctionTask, Bidder
 from starling.cbba import cbba as solve
 from starling.domain import Capability, DroneState, TaskStatus, default_fleet
 from starling.planner import DEFAULT_SPEC
@@ -51,7 +51,7 @@ def rand_instance(n_agents, n_tasks, rng):
     agents = []
     for i in range(n_agents):
         caps = set(rng.sample(CAPS_POOL, k=rng.randint(1, 3)))
-        agents.append(_Ag(f"A{i}", frozenset(caps), rng.uniform(0, 1000), rng.uniform(0, 600)))
+        agents.append(Bidder(f"A{i}", frozenset(caps), rng.uniform(0, 1000), rng.uniform(0, 600)))
     # guarantee feasibility: every capability present in the fleet
     union = set().union(*[a.caps for a in agents])
     for c in CAPS_POOL:
@@ -60,7 +60,7 @@ def rand_instance(n_agents, n_tasks, rng):
     tasks = []
     for j in range(n_tasks):
         c = rng.choice(CAPS_POOL)
-        tasks.append(_Tk(f"T{j}", c, rng.uniform(0, 1000), rng.uniform(0, 600), REWARD[c]))
+        tasks.append(AuctionTask(f"T{j}", c, rng.uniform(0, 1000), rng.uniform(0, 600), REWARD[c]))
     return agents, tasks
 
 
@@ -103,10 +103,10 @@ def bench_recovery(trials=1000, seed=3):
     recovered = escalated = 0
     for _ in range(trials):
         fleet = default_fleet()
-        tasks = cbba.plan(DEFAULT_SPEC, fleet)
+        tasks = planner.plan(DEFAULT_SPEC, fleet)
         live = [d for d in fleet if d.state != DroneState.STANDBY]
         victim = rng.choice(live).id
-        cbba.reallocate(fleet, tasks, victim)
+        planner.reallocate(fleet, tasks, victim)
         if any(t.status == TaskStatus.ESCALATED for t in tasks):
             escalated += 1
         else:

@@ -1,85 +1,93 @@
-"""Tests for the core orchestration logic - planner, reallocation, policy,
-world, intent. Pure Python, no transport."""
-from starling import intent, world
-from starling.domain import (
-    Capability,
-    Drone,
-    DroneState,
-    Task,
-    TaskStatus,
-    default_fleet,
-)
-from starling.planner import DEFAULT_SPEC, allocate
+"""Planner, recovery, escalation policy, world sim and the deterministic intent
+parser. Pure Python, no transport."""
+import inspect
+
+from starling import cbba, intent, planner, policy, world
+from starling.domain import DRONE_DEFS, Capability, DroneState, TaskStatus, default_fleet
+from starling.planner import DEFAULT_SPEC, plan, reallocate
 from starling.policy import EscalationPolicy
-from starling.reallocator import handle_loss
 
 
 def _fresh():
     fleet = default_fleet()
-    tasks = allocate(DEFAULT_SPEC, fleet)
+    tasks = plan(DEFAULT_SPEC, fleet)
     return fleet, tasks
 
 
-def test_allocate_full_mission():
-    fleet, tasks = _fresh()
-    by = {d.id: d for d in fleet}
-    assert by["DELTA"].state == DroneState.STANDBY, "DELTA should be held in reserve"
-    thermal = [t for t in tasks if t.required_cap == Capability.THERMAL][0]
-    assert thermal.assigned_to == "BRAVO", "thermal should go to BRAVO"
-    mp = [t for t in tasks if t.required_cap == Capability.MAP][0]
-    assert mp.assigned_to == "CHARLIE", "map should go to CHARLIE"
-    sweeps = [t for t in tasks if t.required_cap == Capability.SWEEP]
-    assert all(t.assigned_to in ("ALPHA", "CHARLIE") for t in sweeps), "sweeps to free sweepers"
-    assert all(t.status != TaskStatus.ESCALATED for t in tasks), "nothing escalated up front"
+def _thermal(tasks):
+    return next(t for t in tasks if t.required_cap == Capability.THERMAL)
 
 
-def test_reallocate_promotes_reserve():
+def test_plan_assigns_every_task_to_a_capable_active_unit():
     fleet, tasks = _fresh()
-    events = handle_loss(fleet, tasks, "BRAVO")
     by = {d.id: d for d in fleet}
-    thermal = [t for t in tasks if t.required_cap == Capability.THERMAL][0]
-    assert by["BRAVO"].state == DroneState.DOWN
-    assert thermal.assigned_to == "DELTA", "only DELTA can cover thermal"
+    assert by["DELTA"].state == DroneState.STANDBY, "the spec holds DELTA in reserve"
+    assert by["DELTA"].queue == [], "a reserve unit takes no work in the first auction"
+    for t in tasks:
+        assert t.status == TaskStatus.QUEUED, "nothing is escalated up front"
+        assert t.required_cap in by[t.assigned_to].caps
+
+
+def test_allocation_code_names_no_unit():
+    # roles must come from capabilities; a unit id in this code would be a hard-coded rule
+    unit_ids = [d[0] for d in DRONE_DEFS]
+    for module in (planner, cbba, policy):
+        source = inspect.getsource(module)
+        found = [u for u in unit_ids if u in source.replace('"standby": ["DELTA"]', "")]
+        assert not found, f"{module.__name__} mentions {found}"
+
+
+def test_loss_draws_the_reserve_into_the_auction():
+    fleet, tasks = _fresh()
+    by = {d.id: d for d in fleet}
+    holder = _thermal(tasks).assigned_to
+    events = reallocate(fleet, tasks, holder)
+    assert by[holder].state == DroneState.DOWN
+    assert _thermal(tasks).assigned_to == "DELTA", "the only other thermal-capable unit is the reserve"
     assert by["DELTA"].state != DroneState.STANDBY, "reserve activated"
-    assert any(e["type"] == "reallocate" and e["reserve"] for e in events), "reserve activation logged"
+    assert any(e["type"] == "reallocate" and e["reserve"] for e in events), "reserve activation is logged"
 
 
 def test_escalates_when_capability_exhausted():
     fleet, tasks = _fresh()
-    handle_loss(fleet, tasks, "BRAVO")          # thermal -> DELTA
-    events = handle_loss(fleet, tasks, "DELTA")  # last thermal unit gone
-    thermal = [t for t in tasks if t.required_cap == Capability.THERMAL][0]
-    assert thermal.status == TaskStatus.ESCALATED
-    assert any(e["type"] == "escalate" for e in events)
+    reallocate(fleet, tasks, "BRAVO")
+    events = reallocate(fleet, tasks, "DELTA")  # the last thermal-capable unit
+    assert _thermal(tasks).status == TaskStatus.ESCALATED
+    assert _thermal(tasks).assigned_to is None
+    reasons = [e["reason"] for e in events if e["type"] == "escalate"]
+    assert reasons == ["no thermal-capable unit available"]
 
 
-def test_recover_sweeps_without_escalation():
+def test_losing_a_generalist_recovers_without_escalation():
     fleet, tasks = _fresh()
-    events = handle_loss(fleet, tasks, "CHARLIE")
-    by = {d.id: d for d in fleet}
-    assert by["CHARLIE"].state == DroneState.DOWN
+    events = reallocate(fleet, tasks, "CHARLIE")
     assert any(e["type"] == "reallocate" for e in events)
-    assert all(t.status != TaskStatus.ESCALATED for t in tasks), "ALPHA/DELTA cover CHARLIE's work"
+    assert all(t.status != TaskStatus.ESCALATED for t in tasks), "survivors cover CHARLIE's work"
+    queued = sorted(tid for d in fleet for tid in d.queue)
+    assert queued == sorted(t.id for t in tasks), "every task is in exactly one queue"
 
 
-def test_policy_prefers_reserve_then_least_loaded():
-    a = Drone("A", frozenset({Capability.SWEEP}))
-    a.queue = ["t0"]
-    b = Drone("B", frozenset({Capability.SWEEP}), state=DroneState.STANDBY)
-    c = Drone("C", frozenset({Capability.SWEEP}))
-    task = Task("T", "sweep", "BLK-1", Capability.SWEEP)
-    d1 = EscalationPolicy().decide(task, [a, b, c])
-    assert d1.action == "reallocate" and d1.drone_id == "B", "reserve chosen first"
-    # no reserve in pool -> least loaded wins (C has empty queue, A has one)
-    d2 = EscalationPolicy().decide(task, [a, c])
-    assert d2.drone_id == "C", "least-loaded chosen"
+def test_losing_the_same_unit_twice_is_a_no_op():
+    fleet, tasks = _fresh()
+    reallocate(fleet, tasks, "ALPHA")
+    assert reallocate(fleet, tasks, "ALPHA") == []
 
 
-def test_policy_escalates_with_no_capable_unit():
-    a = Drone("A", frozenset({Capability.SWEEP}))
-    task = Task("T", "thermal", "COLLAPSE", Capability.THERMAL)
-    d = EscalationPolicy().decide(task, [a])
-    assert d.action == "escalate" and "thermal" in d.reason
+def test_policy_can_keep_the_reserve_out_of_recovery():
+    fleet, tasks = _fresh()
+    events = reallocate(fleet, tasks, "BRAVO", EscalationPolicy(activate_reserve=False))
+    by = {d.id: d for d in fleet}
+    assert by["DELTA"].state == DroneState.STANDBY, "reserve stays in reserve"
+    assert _thermal(tasks).status == TaskStatus.ESCALATED
+    assert any(e["type"] == "escalate" and "thermal" in e["reason"] for e in events)
+
+
+def test_policy_escalates_everything_below_minimum_fleet_size():
+    fleet, tasks = _fresh()
+    events = reallocate(fleet, tasks, "ALPHA", EscalationPolicy(min_active_units=4))
+    assert all(t.status == TaskStatus.ESCALATED for t in tasks)
+    assert all(d.queue == [] for d in fleet), "no unit keeps acting once the mission is handed over"
+    assert all("minimum viable size" in e["reason"] for e in events if e["type"] == "escalate")
 
 
 def test_world_runs_mission_to_completion():

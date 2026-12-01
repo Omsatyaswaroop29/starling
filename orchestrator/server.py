@@ -1,7 +1,7 @@
 """Orchestrator process. Single source of truth for mission state. Owns:
-  - planning (intent spec -> allocation)
+  - planning (intent spec -> CBBA auction)
   - a health-watch loop that marks a unit DOWN via phi-accrual suspicion
-  - reallocation / escalation when a unit is lost
+  - re-auction / escalation when a unit is lost
   - a state stream for the UI
 
 Run from the repo root after `make proto`:
@@ -22,9 +22,8 @@ import mission_pb2_grpc as rpc
 from starling import world
 from starling.domain import DroneState, TaskStatus, default_fleet
 from starling.phi_accrual import PhiAccrualDetector
-from starling.planner import DEFAULT_SPEC, allocate
+from starling.planner import DEFAULT_SPEC, plan, reallocate
 from starling.policy import EscalationPolicy
-from starling.reallocator import handle_loss
 
 WATCH_INTERVAL = 0.5
 PHI_THRESHOLD = 8.5          # suspicion level that triggers loss handling
@@ -35,7 +34,7 @@ PHI_FIRST_INTERVAL = 0.4     # matches agent.drone_agent.HEARTBEAT_INTERVAL
 class OrchestratorServicer(rpc.OrchestratorServicer):
     def __init__(self):
         self._lock = threading.RLock()
-        self._policy = EscalationPolicy(prefer_reserve=True, min_active_units=1)
+        self._policy = EscalationPolicy(min_active_units=1, activate_reserve=True)
         self._fleet = default_fleet()
         self._tasks = []
         self._detectors = {}      # drone_id -> PhiAccrualDetector
@@ -57,7 +56,7 @@ class OrchestratorServicer(rpc.OrchestratorServicer):
             if e["type"] == "fault":
                 self._log(f"LOST {e['drone']} ({e['reason']}) - recovering")
             elif e["type"] == "reallocate":
-                tag = "reserve->" if e["reserve"] else ""
+                tag = "reserve->" if e.get("reserve") else ""
                 self._log(f"  reallocated {e['task']} -> {tag}{e['to']}")
             elif e["type"] == "escalate":
                 msg = f"{e['task']}: {e['reason']}"
@@ -117,7 +116,7 @@ class OrchestratorServicer(rpc.OrchestratorServicer):
         with self._lock:
             spec = json.loads(request.json) if request.json else DEFAULT_SPEC
             self._fleet = default_fleet()
-            self._tasks = allocate(spec, self._fleet)
+            self._tasks = plan(spec, self._fleet)
             self._escalations = []
             self._feed.clear()
             self._last_phase_logged = None
@@ -129,7 +128,7 @@ class OrchestratorServicer(rpc.OrchestratorServicer):
 
     def InjectFault(self, request, context):
         with self._lock:
-            events = handle_loss(self._fleet, self._tasks, request.drone_id,
+            events = reallocate(self._fleet, self._tasks, request.drone_id,
                                  self._policy, reason="operator-injected fault")
             self._apply_events(events)
             self._detectors.pop(request.drone_id, None)
@@ -174,7 +173,7 @@ class OrchestratorServicer(rpc.OrchestratorServicer):
                     det = self._detectors.get(d.id)
                     if det is None or det.is_suspect(now):
                         phi = det.phi(now) if det else float("inf")
-                        events = handle_loss(self._fleet, self._tasks, d.id,
+                        events = reallocate(self._fleet, self._tasks, d.id,
                                              self._policy, reason=f"phi-accrual suspicion (phi={phi:.1f})")
                         self._apply_events(events)
                         self._detectors.pop(d.id, None)

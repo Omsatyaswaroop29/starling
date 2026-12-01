@@ -22,15 +22,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from .domain import (
-    ZONES,
-    Capability,
-    Drone,
-    DroneState,
-    Task,
-    TaskStatus,
-)
-from .planner import build_tasks
+from .domain import Capability
 
 LAMBDA = 0.012     # time-discount on reward (diminishing marginal gain)
 SPEED = 6.0
@@ -39,7 +31,7 @@ REWARD = {Capability.SWEEP: 10.0, Capability.MAP: 12.0, Capability.THERMAL: 20.0
 
 
 @dataclass
-class _Ag:
+class Bidder:
     id: str
     caps: frozenset
     x: float
@@ -48,7 +40,7 @@ class _Ag:
 
 
 @dataclass
-class _Tk:
+class AuctionTask:
     id: str
     cap: Capability
     cx: float
@@ -56,11 +48,11 @@ class _Tk:
     reward: float
 
 
-def _capable(a: _Ag, t: _Tk) -> bool:
+def _capable(a: Bidder, t: AuctionTask) -> bool:
     return t.cap in a.caps
 
 
-def _path_score(path: list[str], a: _Ag, tk: dict[str, _Tk]) -> float:
+def _path_score(path: list[str], a: Bidder, tk: dict[str, AuctionTask]) -> float:
     t, x, y, s = 0.0, a.x, a.y, 0.0
     for jid in path:
         j = tk[jid]
@@ -70,7 +62,7 @@ def _path_score(path: list[str], a: _Ag, tk: dict[str, _Tk]) -> float:
     return s
 
 
-def _best_insertion(path: list[str], a: _Ag, jid: str, tk: dict[str, _Tk]) -> tuple[float, int]:
+def _best_insertion(path: list[str], a: Bidder, jid: str, tk: dict[str, AuctionTask]) -> tuple[float, int]:
     base = _path_score(path, a, tk)
     best, best_pos = -math.inf, 0
     for pos in range(len(path) + 1):
@@ -81,7 +73,7 @@ def _best_insertion(path: list[str], a: _Ag, jid: str, tk: dict[str, _Tk]) -> tu
     return best - base, best_pos  # marginal gain, insertion index
 
 
-def cbba(agents: list[_Ag], tasks: list[_Tk], bundle_limit: int | None = None,
+def cbba(agents: list[Bidder], tasks: list[AuctionTask], bundle_limit: int | None = None,
          max_iters: int = 200) -> tuple[dict[str, str | None], dict[str, list[str]]]:
     """Return (assignment task_id->agent_id|None, path agent_id->[task_id...])."""
     tk = {t.id: t for t in tasks}
@@ -152,7 +144,7 @@ def _better(clk_a: int, z_a, y_a: float, clk_b: int, z_b, y_b: float) -> bool:
     return (z_b or "") < (z_a or "")
 
 
-def cbba_decentralized(agents: list[_Ag], tasks: list[_Tk], graph: dict[str, list[str]],
+def cbba_decentralized(agents: list[Bidder], tasks: list[AuctionTask], graph: dict[str, list[str]],
                         bundle_limit: int | None = None, max_rounds: int = 300
                         ) -> tuple[dict[str, str | None], dict[str, list[str]]]:
     """CBBA over a partial communication graph - the multi-hop extension of
@@ -273,84 +265,3 @@ def bridge_graph(agent_ids: list[str]) -> dict[str, list[str]]:
         g[left[-1]] = g[left[-1]] + [right[0]]
         g[right[0]] = g[right[0]] + [left[-1]]
     return g
-
-
-# ----------------------------- domain adapters -----------------------------
-def _agents_from(drones: list[Drone], exclude_standby: bool = True) -> list[_Ag]:
-    return [_Ag(d.id, d.caps, d.x, d.y) for d in drones
-            if not (exclude_standby and d.state == DroneState.STANDBY)
-            and d.state != DroneState.DOWN]
-
-
-def _tasks_from(tasks: list[Task]) -> list[_Tk]:
-    out = []
-    for t in tasks:
-        if t.status in (TaskStatus.DONE,):
-            continue
-        z = ZONES[t.zone]
-        out.append(_Tk(t.id, t.required_cap, z.cx, z.cy, REWARD[t.required_cap]))
-    return out
-
-
-def plan(spec: dict, drones: list[Drone]) -> list[Task]:
-    """Allocate a fresh mission with CBBA. Mutates drones; returns tasks.
-
-    Reserve units (spec['standby']) are held out of the auction. Tasks with no
-    capable bidder are marked ESCALATED."""
-    standby = set(spec.get("standby", []))
-    for d in drones:
-        d.state = DroneState.STANDBY if d.id in standby else DroneState.IDLE
-        d.queue = []
-    tasks = build_tasks(spec)
-    assignment, path = cbba(_agents_from(drones), _tasks_from(tasks))
-    by_drone = {d.id: d for d in drones}
-    for aid, p in path.items():
-        by_drone[aid].queue = list(p)
-    for t in tasks:
-        winner = assignment.get(t.id)
-        if winner is None:
-            t.status = TaskStatus.ESCALATED
-            t.assigned_to = None
-        else:
-            t.assigned_to = winner
-            t.status = TaskStatus.QUEUED
-    return tasks
-
-
-def reallocate(drones: list[Drone], tasks: list[Task], lost_id: str,
-               reason: str = "heartbeat timeout") -> list[dict]:
-    """On unit loss, re-auction all incomplete work over the survivors (a CBAA/
-    CBBA re-plan). Tasks no survivor can bid on are escalated. Returns events."""
-    events: list[dict] = []
-    lost = next((d for d in drones if d.id == lost_id), None)
-    if lost is None or lost.state == DroneState.DOWN:
-        return events
-    lost.state = DroneState.DOWN
-    lost.queue = []
-    events.append({"type": "fault", "drone": lost_id, "reason": reason})
-
-    survivors = [d for d in drones if d.state != DroneState.DOWN]
-    # reset incomplete tasks for re-auction
-    incomplete = [t for t in tasks if t.status not in (TaskStatus.DONE,)]
-    for t in incomplete:
-        t.progress = 0.0
-    assignment, path = cbba(
-        [_Ag(d.id, d.caps, d.x, d.y) for d in survivors],
-        _tasks_from(tasks),
-    )
-    for d in survivors:
-        d.queue = list(path.get(d.id, []))
-        if d.queue and d.state == DroneState.STANDBY:
-            d.state = DroneState.IDLE  # reserve activated by the auction
-    for t in incomplete:
-        winner = assignment.get(t.id)
-        if winner is None:
-            t.status = TaskStatus.ESCALATED
-            t.assigned_to = None
-            events.append({"type": "escalate", "task": t.id,
-                           "reason": f"no {t.required_cap.value}-capable unit available"})
-        elif winner != t.assigned_to:
-            t.assigned_to = winner
-            t.status = TaskStatus.QUEUED
-            events.append({"type": "reallocate", "task": t.id, "to": winner})
-    return events

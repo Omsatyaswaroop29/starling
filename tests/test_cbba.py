@@ -1,13 +1,13 @@
 """Tests for the CBBA allocator and CBBA-based recovery. Pure Python."""
-from starling import cbba
-from starling.cbba import _agents_from, _tasks_from, bridge_graph, cbba_decentralized, ring_graph
+from starling import cbba, planner
+from starling.cbba import bridge_graph, cbba_decentralized, ring_graph
 from starling.domain import Capability, DroneState, TaskStatus, default_fleet
-from starling.planner import DEFAULT_SPEC, build_tasks
+from starling.planner import DEFAULT_SPEC, auction_tasks, bidders, build_tasks
 
 
 def _fresh():
     fleet = default_fleet()
-    tasks = cbba.plan(DEFAULT_SPEC, fleet)
+    tasks = planner.plan(DEFAULT_SPEC, fleet)
     return fleet, tasks
 
 
@@ -39,7 +39,7 @@ def test_recovery_reassigns_when_capable_survivor_exists():
     fleet, tasks = _fresh()
     by = {d.id: d for d in fleet}
     victim = next(d.id for d in fleet if Capability.THERMAL not in d.caps and d.queue)
-    events = cbba.reallocate(fleet, tasks, victim)
+    events = planner.reallocate(fleet, tasks, victim)
     assert by[victim].state == DroneState.DOWN
     assert all(t.status != TaskStatus.ESCALATED for t in tasks), "capable survivors absorb the work"
     assert any(e["type"] == "reallocate" for e in events)
@@ -50,7 +50,7 @@ def test_recovery_escalates_when_capability_exhausted():
     thermal_units = [d.id for d in fleet if Capability.THERMAL in d.caps]
     last = None
     for uid in thermal_units:
-        ev = cbba.reallocate(fleet, tasks, uid)
+        ev = planner.reallocate(fleet, tasks, uid)
         last = ev
     thermal = [t for t in tasks if t.required_cap == Capability.THERMAL][0]
     assert thermal.status == TaskStatus.ESCALATED
@@ -68,16 +68,16 @@ def test_cbba_terminates_and_is_stable():
 
 def _decentralized_assignment(graph_fn, fleet=None, exclude_standby=True):
     fleet = fleet if fleet is not None else default_fleet()
-    agents = _agents_from(fleet, exclude_standby=exclude_standby)
+    agents = bidders(fleet, include_standby=not exclude_standby)
     tasks = build_tasks(DEFAULT_SPEC)
     graph = graph_fn([a.id for a in agents])
-    assignment, path = cbba_decentralized(agents, _tasks_from(tasks), graph)
+    assignment, path = cbba_decentralized(agents, auction_tasks(tasks), graph)
     return agents, tasks, assignment, path
 
 
 def test_decentralized_matches_centralized_on_a_complete_graph():
-    agents = _agents_from(default_fleet())
-    tasks = _tasks_from(build_tasks(DEFAULT_SPEC))
+    agents = bidders(default_fleet())
+    tasks = auction_tasks(build_tasks(DEFAULT_SPEC))
     complete = {a.id: [o.id for o in agents if o.id != a.id] for a in agents}
     central, _ = cbba.cbba(agents, tasks)
     decentral, _ = cbba_decentralized(agents, tasks, complete)

@@ -1,8 +1,18 @@
-"""Deterministic planner. The LLM produces intent (the spec); allocation is
-deterministic and explainable here - never delegated to the model."""
+"""Deterministic planner: mission spec -> tasks -> allocation, and recovery.
+
+The language model only ever produces the spec. Who does what is decided here
+by a CBBA auction (see cbba.py), so every assignment is reproducible and can
+be explained from bids. Nothing in this module names a specific unit: roles
+come from capabilities, and a reserve unit is just a bidder that sits out the
+first auction.
+"""
 from __future__ import annotations
 
-from .domain import TASK_CAP, Capability, Drone, DroneState, Task, TaskStatus
+from collections.abc import Mapping
+
+from .cbba import REWARD, AuctionTask, Bidder, cbba
+from .domain import TASK_CAP, ZONES, Drone, DroneState, Task, TaskStatus, Zone
+from .policy import EscalationPolicy
 
 DEFAULT_SPEC = {
     "tasks": [
@@ -18,72 +28,109 @@ DEFAULT_SPEC = {
 
 
 def build_tasks(spec: dict) -> list[Task]:
-    out = []
-    for i, t in enumerate(spec["tasks"], start=1):
-        out.append(Task(id=f"T{i}", type=t["type"], zone=t["zone"], required_cap=TASK_CAP[t["type"]]))
-    return out
+    return [
+        Task(id=f"T{i}", type=t["type"], zone=t["zone"], required_cap=TASK_CAP[t["type"]])
+        for i, t in enumerate(spec["tasks"], start=1)
+    ]
 
 
-def allocate(spec: dict, drones: list[Drone]) -> list[Task]:
-    """Assign tasks to drone queues by capability. Mutates drones; returns tasks.
+def bidders(drones: list[Drone], include_standby: bool = False) -> list[Bidder]:
+    """Units allowed to bid: alive, and (unless asked otherwise) not held in reserve."""
+    return [
+        Bidder(d.id, d.caps, d.x, d.y)
+        for d in drones
+        if d.state != DroneState.DOWN and (include_standby or d.state != DroneState.STANDBY)
+    ]
 
-    Policy: thermal -> a dedicated thermal unit (prefer BRAVO); map -> a free
-    mapper (prefer CHARLIE); sweeps -> round-robin across free sweepers. Any
-    task with no capable, non-reserved unit is marked ESCALATED up front."""
+
+def auction_tasks(tasks: list[Task], zones: Mapping[str, Zone] = ZONES) -> list[AuctionTask]:
+    return [
+        AuctionTask(t.id, t.required_cap, zones[t.zone].cx, zones[t.zone].cy, REWARD[t.required_cap])
+        for t in tasks
+        if t.status != TaskStatus.DONE
+    ]
+
+
+def plan(spec: dict, drones: list[Drone], zones: Mapping[str, Zone] = ZONES) -> list[Task]:
+    """Allocate a fresh mission. Mutates the drones' queues; returns the tasks.
+
+    Units listed in spec['standby'] are held out of the auction as a reserve.
+    A task that no active unit is capable of is escalated up front."""
     standby = set(spec.get("standby", []))
-    by_id: dict[str, Drone] = {d.id: d for d in drones}
     for d in drones:
         d.state = DroneState.STANDBY if d.id in standby else DroneState.IDLE
         d.queue = []
-
     tasks = build_tasks(spec)
-    by_task = {t.id: t for t in tasks}
-
-    def available(cap: Capability) -> list[Drone]:
-        return [d for d in drones if d.state != DroneState.STANDBY and cap in d.caps]
-
-    def assign(task: Task, drone: Drone) -> None:
-        task.assigned_to = drone.id
-        task.status = TaskStatus.QUEUED
-        drone.queue.append(task.id)
-
-    def holds_thermal(d: Drone) -> bool:
-        return any(by_task[q].required_cap == Capability.THERMAL for q in d.queue)
-
-    # thermal first - it is the scarcest capability
-    for t in [x for x in tasks if x.required_cap == Capability.THERMAL]:
-        pool = available(Capability.THERMAL)
-        bravo = by_id.get("BRAVO")
-        pick = bravo if bravo in pool else (pool[0] if pool else None)
-        if pick:
-            assign(t, pick)
-        else:
-            t.status = TaskStatus.ESCALATED
-
-    # map next - keep thermal units free where possible
-    for t in [x for x in tasks if x.required_cap == Capability.MAP]:
-        pool = [d for d in available(Capability.MAP) if not holds_thermal(d)]
-        if "CHARLIE" in by_id and by_id["CHARLIE"] in pool:
-            pick = by_id["CHARLIE"]
-        elif pool:
-            pick = pool[0]
-        else:
-            any_mapper = available(Capability.MAP)
-            pick = any_mapper[0] if any_mapper else None
-        if pick:
-            assign(t, pick)
-        else:
-            t.status = TaskStatus.ESCALATED
-
-    # sweeps - round-robin across sweepers not reserved for thermal
-    sweepers = [d for d in available(Capability.SWEEP) if not holds_thermal(d)]
-    i = 0
-    for t in [x for x in tasks if x.required_cap == Capability.SWEEP]:
-        pool = sweepers if sweepers else available(Capability.SWEEP)
-        if pool:
-            assign(t, pool[i % len(pool)])
-            i += 1
-        else:
-            t.status = TaskStatus.ESCALATED
-
+    assignment, path = cbba(bidders(drones), auction_tasks(tasks, zones))
+    by_drone = {d.id: d for d in drones}
+    for unit_id, ordered in path.items():
+        by_drone[unit_id].queue = list(ordered)
+    for t in tasks:
+        winner = assignment.get(t.id)
+        t.assigned_to = winner
+        t.status = TaskStatus.QUEUED if winner else TaskStatus.ESCALATED
     return tasks
+
+
+def reallocate(
+    drones: list[Drone],
+    tasks: list[Task],
+    lost_id: str,
+    policy: EscalationPolicy | None = None,
+    reason: str = "heartbeat timeout",
+    zones: Mapping[str, Zone] = ZONES,
+) -> list[dict]:
+    """A unit is gone: re-auction the unfinished work over the survivors.
+
+    Recovery is the same auction run on a smaller fleet, so it inherits
+    conflict-freedom and capability gating. The escalation policy decides what
+    the system may not settle on its own. Returns a structured event list:
+      {"type": "fault", "drone", "reason"}
+      {"type": "reallocate", "task", "to", "reserve"}
+      {"type": "escalate", "task", "reason"}
+    """
+    policy = policy or EscalationPolicy()
+    events: list[dict] = []
+    lost = next((d for d in drones if d.id == lost_id), None)
+    if lost is None or lost.state == DroneState.DOWN:
+        return events
+    lost.state = DroneState.DOWN
+    lost.queue = []
+    events.append({"type": "fault", "drone": lost_id, "reason": reason})
+
+    survivors = [d for d in drones if d.state != DroneState.DOWN]
+    incomplete = [t for t in tasks if t.status != TaskStatus.DONE]
+    for t in incomplete:
+        t.progress = 0.0
+
+    fleet_reason = policy.fleet_reason(survivors)
+    if fleet_reason:
+        for d in survivors:
+            d.queue = []
+        for t in incomplete:
+            if t.status != TaskStatus.ESCALATED:
+                events.append({"type": "escalate", "task": t.id, "reason": fleet_reason})
+            t.status, t.assigned_to = TaskStatus.ESCALATED, None
+        return events
+
+    reserve_ids = {d.id for d in survivors if d.state == DroneState.STANDBY}
+    assignment, path = cbba(
+        bidders(survivors, include_standby=policy.activate_reserve),
+        auction_tasks(tasks, zones),
+    )
+    for d in survivors:
+        d.queue = list(path.get(d.id, []))
+        if d.queue and d.state == DroneState.STANDBY:
+            d.state = DroneState.IDLE  # the auction drew the reserve in
+    for t in incomplete:
+        winner = assignment.get(t.id)
+        if winner is None:
+            if t.status != TaskStatus.ESCALATED:
+                events.append({"type": "escalate", "task": t.id,
+                               "reason": policy.capability_reason(t)})
+            t.status, t.assigned_to = TaskStatus.ESCALATED, None
+        elif winner != t.assigned_to or t.status == TaskStatus.ESCALATED:
+            t.assigned_to, t.status = winner, TaskStatus.QUEUED
+            events.append({"type": "reallocate", "task": t.id, "to": winner,
+                           "reserve": winner in reserve_ids})
+    return events
