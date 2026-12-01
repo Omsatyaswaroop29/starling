@@ -8,6 +8,7 @@ Run from the repo root after `make proto`:
     python -m orchestrator.server
 """
 from __future__ import annotations
+
 import json
 import threading
 import time
@@ -18,12 +19,12 @@ import grpc
 import mission_pb2 as pb
 import mission_pb2_grpc as rpc
 
-from starling.domain import default_fleet, ZONES, DroneState, TaskStatus
-from starling.planner import allocate, DEFAULT_SPEC
-from starling.reallocator import handle_loss
-from starling.policy import EscalationPolicy
-from starling.phi_accrual import PhiAccrualDetector
 from starling import world
+from starling.domain import DroneState, TaskStatus, default_fleet
+from starling.phi_accrual import PhiAccrualDetector
+from starling.planner import DEFAULT_SPEC, allocate
+from starling.policy import EscalationPolicy
+from starling.reallocator import handle_loss
 
 WATCH_INTERVAL = 0.5
 PHI_THRESHOLD = 8.5          # suspicion level that triggers loss handling

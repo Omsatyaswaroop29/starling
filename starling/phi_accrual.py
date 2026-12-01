@@ -7,6 +7,7 @@ unit's normal jitter, so a chronically jittery unit isn't flagged on noise
 and a metronomic one is caught fast. Same detector used by Cassandra/Akka.
 """
 from __future__ import annotations
+
 import math
 from collections import deque
 

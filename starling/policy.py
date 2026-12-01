@@ -2,8 +2,8 @@
 and asking a human. This is the governance layer - the part that knows when
 NOT to act on its own. Parameters are explicit so the boundary is auditable."""
 from __future__ import annotations
+
 from dataclasses import dataclass
-from typing import List, Optional
 
 from .domain import Drone, DroneState, Task
 
@@ -11,8 +11,8 @@ from .domain import Drone, DroneState, Task
 @dataclass
 class Decision:
     action: str  # "reallocate" | "escalate"
-    drone_id: Optional[str] = None
-    reason: Optional[str] = None
+    drone_id: str | None = None
+    reason: str | None = None
     reserve_activated: bool = False
 
 
@@ -22,10 +22,10 @@ class EscalationPolicy:
         self.min_active_units = min_active_units
 
     @staticmethod
-    def active_count(drones: List[Drone]) -> int:
+    def active_count(drones: list[Drone]) -> int:
         return sum(1 for d in drones if d.state != DroneState.DOWN)
 
-    def decide(self, task: Task, drones: List[Drone]) -> Decision:
+    def decide(self, task: Task, drones: list[Drone]) -> Decision:
         """Given a stranded task and the surviving fleet, decide what to do."""
         capable = [d for d in drones if d.state != DroneState.DOWN and task.required_cap in d.caps]
         if not capable:

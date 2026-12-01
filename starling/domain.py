@@ -1,8 +1,8 @@
 """Pure domain model. No transport, no I/O - unit-testable in isolation."""
 from __future__ import annotations
+
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Optional, List
 
 
 class Capability(str, Enum):
@@ -57,7 +57,7 @@ class Task:
     zone: str
     required_cap: Capability
     status: TaskStatus = TaskStatus.PENDING
-    assigned_to: Optional[str] = None
+    assigned_to: str | None = None
     progress: float = 0.0
 
 
@@ -66,7 +66,7 @@ class Drone:
     id: str
     caps: frozenset
     state: DroneState = DroneState.IDLE
-    queue: List[str] = field(default_factory=list)
+    queue: list[str] = field(default_factory=list)
     battery: float = 100.0
     x: float = 320.0
     y: float = 545.0
@@ -84,5 +84,5 @@ DRONE_DEFS = [
 ]
 
 
-def default_fleet() -> List[Drone]:
+def default_fleet() -> list[Drone]:
     return [Drone(id=i, caps=frozenset(c), x=p[0], y=p[1]) for (i, c, p) in DRONE_DEFS]

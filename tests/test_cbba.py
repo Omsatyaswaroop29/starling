@@ -1,9 +1,8 @@
-"""Tests for the CBBA allocator and CBBA-based recovery. Pure Python.
-Run: python -m tests.test_cbba"""
-from starling.domain import default_fleet, DroneState, TaskStatus, Capability
-from starling.planner import DEFAULT_SPEC, build_tasks
+"""Tests for the CBBA allocator and CBBA-based recovery. Pure Python."""
 from starling import cbba
-from starling.cbba import _agents_from, _tasks_from, cbba_decentralized, ring_graph, bridge_graph
+from starling.cbba import _agents_from, _tasks_from, bridge_graph, cbba_decentralized, ring_graph
+from starling.domain import Capability, DroneState, TaskStatus, default_fleet
+from starling.planner import DEFAULT_SPEC, build_tasks
 
 
 def _fresh():
@@ -116,21 +115,3 @@ def test_decentralized_recovery_over_partial_graph_promotes_reserve():
         ring_graph, fleet=fleet, exclude_standby=False)
     thermal = [t for t in tasks if t.required_cap == Capability.THERMAL][0]
     assert assignment[thermal.id] == "DELTA", "only DELTA can cover thermal once BRAVO is gone"
-
-
-if __name__ == "__main__":
-    import sys
-    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
-    failed = 0
-    for fn in tests:
-        try:
-            fn()
-            print(f"  PASS  {fn.__name__}")
-        except AssertionError as e:
-            failed += 1
-            print(f"  FAIL  {fn.__name__}: {e}")
-        except Exception as e:  # noqa
-            failed += 1
-            print(f"  ERROR {fn.__name__}: {type(e).__name__}: {e}")
-    print(f"\n{len(tests) - failed}/{len(tests)} passed")
-    sys.exit(1 if failed else 0)

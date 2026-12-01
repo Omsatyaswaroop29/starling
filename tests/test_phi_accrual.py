@@ -1,5 +1,5 @@
 """Tests for the phi-accrual failure detector. Pure Python, no transport,
-no real clock - timestamps are synthetic. Run: python -m tests.test_phi_accrual"""
+no real clock - timestamps are synthetic."""
 from starling.phi_accrual import PhiAccrualDetector
 
 
@@ -44,21 +44,3 @@ def test_unregistered_drone_has_zero_phi_until_first_heartbeat():
     d = PhiAccrualDetector()
     assert d.phi(100.0) == 0.0
     assert not d.is_suspect(100.0)
-
-
-if __name__ == "__main__":
-    import sys
-    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
-    failed = 0
-    for fn in tests:
-        try:
-            fn()
-            print(f"  PASS  {fn.__name__}")
-        except AssertionError as e:
-            failed += 1
-            print(f"  FAIL  {fn.__name__}: {e}")
-        except Exception as e:  # noqa
-            failed += 1
-            print(f"  ERROR {fn.__name__}: {type(e).__name__}: {e}")
-    print(f"\n{len(tests) - failed}/{len(tests)} passed")
-    sys.exit(1 if failed else 0)

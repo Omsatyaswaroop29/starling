@@ -18,12 +18,17 @@ units, so the "thermal -> thermal unit" outcome falls out of the auction rather
 than being hardcoded.
 """
 from __future__ import annotations
+
 import math
-from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from dataclasses import dataclass
 
 from .domain import (
-    Drone, Task, DroneState, TaskStatus, Capability, ZONES,
+    ZONES,
+    Capability,
+    Drone,
+    DroneState,
+    Task,
+    TaskStatus,
 )
 from .planner import build_tasks
 
@@ -55,7 +60,7 @@ def _capable(a: _Ag, t: _Tk) -> bool:
     return t.cap in a.caps
 
 
-def _path_score(path: List[str], a: _Ag, tk: Dict[str, _Tk]) -> float:
+def _path_score(path: list[str], a: _Ag, tk: dict[str, _Tk]) -> float:
     t, x, y, s = 0.0, a.x, a.y, 0.0
     for jid in path:
         j = tk[jid]
@@ -65,7 +70,7 @@ def _path_score(path: List[str], a: _Ag, tk: Dict[str, _Tk]) -> float:
     return s
 
 
-def _best_insertion(path: List[str], a: _Ag, jid: str, tk: Dict[str, _Tk]) -> Tuple[float, int]:
+def _best_insertion(path: list[str], a: _Ag, jid: str, tk: dict[str, _Tk]) -> tuple[float, int]:
     base = _path_score(path, a, tk)
     best, best_pos = -math.inf, 0
     for pos in range(len(path) + 1):
@@ -76,14 +81,14 @@ def _best_insertion(path: List[str], a: _Ag, jid: str, tk: Dict[str, _Tk]) -> Tu
     return best - base, best_pos  # marginal gain, insertion index
 
 
-def cbba(agents: List[_Ag], tasks: List[_Tk], bundle_limit: Optional[int] = None,
-         max_iters: int = 200) -> Tuple[Dict[str, Optional[str]], Dict[str, List[str]]]:
+def cbba(agents: list[_Ag], tasks: list[_Tk], bundle_limit: int | None = None,
+         max_iters: int = 200) -> tuple[dict[str, str | None], dict[str, list[str]]]:
     """Return (assignment task_id->agent_id|None, path agent_id->[task_id...])."""
     tk = {t.id: t for t in tasks}
-    y: Dict[str, float] = {t.id: 0.0 for t in tasks}        # winning bid per task
-    z: Dict[str, Optional[str]] = {t.id: None for t in tasks}  # winner per task
-    bundle: Dict[str, List[str]] = {a.id: [] for a in agents}
-    path: Dict[str, List[str]] = {a.id: [] for a in agents}
+    y: dict[str, float] = {t.id: 0.0 for t in tasks}        # winning bid per task
+    z: dict[str, str | None] = {t.id: None for t in tasks}  # winner per task
+    bundle: dict[str, list[str]] = {a.id: [] for a in agents}
+    path: dict[str, list[str]] = {a.id: [] for a in agents}
     L = bundle_limit or len(tasks)
 
     for _ in range(max_iters):
@@ -147,9 +152,9 @@ def _better(clk_a: int, z_a, y_a: float, clk_b: int, z_b, y_b: float) -> bool:
     return (z_b or "") < (z_a or "")
 
 
-def cbba_decentralized(agents: List[_Ag], tasks: List[_Tk], graph: Dict[str, List[str]],
-                        bundle_limit: Optional[int] = None, max_rounds: int = 300
-                        ) -> Tuple[Dict[str, Optional[str]], Dict[str, List[str]]]:
+def cbba_decentralized(agents: list[_Ag], tasks: list[_Tk], graph: dict[str, list[str]],
+                        bundle_limit: int | None = None, max_rounds: int = 300
+                        ) -> tuple[dict[str, str | None], dict[str, list[str]]]:
     """CBBA over a partial communication graph - the multi-hop extension of
     `cbba()` (Choi et al. [6], the timestamped consensus regime; `cbba()` above
     is the one-hop/complete-graph case the paper shows converges immediately).
@@ -175,10 +180,10 @@ def cbba_decentralized(agents: List[_Ag], tasks: List[_Tk], graph: Dict[str, Lis
     L = bundle_limit or len(tasks)
 
     y = {aid: {t.id: 0.0 for t in tasks} for aid in agent_ids}
-    z: Dict[str, Dict[str, Optional[str]]] = {aid: {t.id: None for t in tasks} for aid in agent_ids}
+    z: dict[str, dict[str, str | None]] = {aid: {t.id: None for t in tasks} for aid in agent_ids}
     clk = {aid: {t.id: 0 for t in tasks} for aid in agent_ids}
-    bundle: Dict[str, List[str]] = {aid: [] for aid in agent_ids}
-    path: Dict[str, List[str]] = {aid: [] for aid in agent_ids}
+    bundle: dict[str, list[str]] = {aid: [] for aid in agent_ids}
+    path: dict[str, list[str]] = {aid: [] for aid in agent_ids}
     tick = 0
 
     for _ in range(max_rounds):
@@ -246,7 +251,7 @@ def cbba_decentralized(agents: List[_Ag], tasks: List[_Tk], graph: Dict[str, Lis
     return assignment, {aid: list(path[aid]) for aid in agent_ids}
 
 
-def ring_graph(agent_ids: List[str]) -> Dict[str, List[str]]:
+def ring_graph(agent_ids: list[str]) -> dict[str, list[str]]:
     """A connected-but-incomplete topology: each agent only talks to its two
     ring neighbors, never the whole fleet. Use this (or any other connected
     graph) with `cbba_decentralized` to exercise the multi-hop, no-central-node
@@ -255,7 +260,7 @@ def ring_graph(agent_ids: List[str]) -> Dict[str, List[str]]:
     return {aid: [agent_ids[(i - 1) % n], agent_ids[(i + 1) % n]] for i, aid in enumerate(agent_ids)}
 
 
-def bridge_graph(agent_ids: List[str]) -> Dict[str, List[str]]:
+def bridge_graph(agent_ids: list[str]) -> dict[str, list[str]]:
     """Two cliques joined by a single bridge edge - the sharpest test of
     multi-hop propagation: everything left of the bridge must cross it to
     reach everything on the right, with no shortcut."""
@@ -271,13 +276,13 @@ def bridge_graph(agent_ids: List[str]) -> Dict[str, List[str]]:
 
 
 # ----------------------------- domain adapters -----------------------------
-def _agents_from(drones: List[Drone], exclude_standby: bool = True) -> List[_Ag]:
+def _agents_from(drones: list[Drone], exclude_standby: bool = True) -> list[_Ag]:
     return [_Ag(d.id, d.caps, d.x, d.y) for d in drones
             if not (exclude_standby and d.state == DroneState.STANDBY)
             and d.state != DroneState.DOWN]
 
 
-def _tasks_from(tasks: List[Task]) -> List[_Tk]:
+def _tasks_from(tasks: list[Task]) -> list[_Tk]:
     out = []
     for t in tasks:
         if t.status in (TaskStatus.DONE,):
@@ -287,7 +292,7 @@ def _tasks_from(tasks: List[Task]) -> List[_Tk]:
     return out
 
 
-def plan(spec: dict, drones: List[Drone]) -> List[Task]:
+def plan(spec: dict, drones: list[Drone]) -> list[Task]:
     """Allocate a fresh mission with CBBA. Mutates drones; returns tasks.
 
     Reserve units (spec['standby']) are held out of the auction. Tasks with no
@@ -299,7 +304,6 @@ def plan(spec: dict, drones: List[Drone]) -> List[Task]:
     tasks = build_tasks(spec)
     assignment, path = cbba(_agents_from(drones), _tasks_from(tasks))
     by_drone = {d.id: d for d in drones}
-    by_task = {t.id: t for t in tasks}
     for aid, p in path.items():
         by_drone[aid].queue = list(p)
     for t in tasks:
@@ -313,11 +317,11 @@ def plan(spec: dict, drones: List[Drone]) -> List[Task]:
     return tasks
 
 
-def reallocate(drones: List[Drone], tasks: List[Task], lost_id: str,
-               reason: str = "heartbeat timeout") -> List[dict]:
+def reallocate(drones: list[Drone], tasks: list[Task], lost_id: str,
+               reason: str = "heartbeat timeout") -> list[dict]:
     """On unit loss, re-auction all incomplete work over the survivors (a CBAA/
     CBBA re-plan). Tasks no survivor can bid on are escalated. Returns events."""
-    events: List[dict] = []
+    events: list[dict] = []
     lost = next((d for d in drones if d.id == lost_id), None)
     if lost is None or lost.state == DroneState.DOWN:
         return events
@@ -334,7 +338,6 @@ def reallocate(drones: List[Drone], tasks: List[Task], lost_id: str,
         [_Ag(d.id, d.caps, d.x, d.y) for d in survivors],
         _tasks_from(tasks),
     )
-    by_drone = {d.id: d for d in drones}
     for d in survivors:
         d.queue = list(path.get(d.id, []))
         if d.queue and d.state == DroneState.STANDBY:

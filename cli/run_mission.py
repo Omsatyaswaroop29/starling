@@ -7,6 +7,7 @@ front-end. Run from the repo root after `make proto`:
     python -m cli.run_mission --fault BRAVO         # inject a fault, then watch
 """
 from __future__ import annotations
+
 import argparse
 import json
 import time
@@ -45,7 +46,8 @@ def main():
     args = ap.parse_args()
 
     if args.spec:
-        spec = json.load(open(args.spec))
+        with open(args.spec) as fh:
+            spec = json.load(fh)
     else:
         spec = intent.parse(args.nl)  # LLM if ANTHROPIC_API_KEY set, else fallback
     print("mission spec:", json.dumps(spec), flush=True)

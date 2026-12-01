@@ -8,6 +8,7 @@ Run from the repo root, after the orchestrator and agents are already up:
 Then open http://localhost:8765
 """
 from __future__ import annotations
+
 import json
 import threading
 import time
@@ -18,7 +19,7 @@ import mission_pb2 as pb
 import mission_pb2_grpc as rpc
 
 from starling import intent
-from starling.domain import ZONES, DRONE_DEFS
+from starling.domain import DRONE_DEFS, ZONES
 
 ORCH_ADDR = "localhost:50051"
 HTTP_PORT = 8765

@@ -2,10 +2,10 @@
 A deterministic keyword fallback keeps the system runnable with no network/key,
 and guarantees the planner always receives a valid spec."""
 from __future__ import annotations
+
 import json
 import os
 import re
-from typing import Optional
 
 from .planner import DEFAULT_SPEC
 
@@ -37,7 +37,7 @@ def fallback_parse(command: str) -> dict:
     return {"tasks": tasks, "standby": standby}
 
 
-def parse(command: str, use_llm: Optional[bool] = None) -> dict:
+def parse(command: str, use_llm: bool | None = None) -> dict:
     """Return a mission spec. Uses Claude if a key is present and the SDK is
     installed; otherwise falls back deterministically."""
     if use_llm is None:

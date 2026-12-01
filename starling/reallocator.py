@@ -2,25 +2,24 @@
 incomplete work and, per the escalation policy, either redistributes it to the
 surviving fleet or escalates it. Returns a structured event stream."""
 from __future__ import annotations
-from typing import List, Optional
 
-from .domain import Drone, Task, DroneState, TaskStatus
+from .domain import Drone, DroneState, Task, TaskStatus
 from .policy import EscalationPolicy
 
 
 def handle_loss(
-    drones: List[Drone],
-    tasks: List[Task],
+    drones: list[Drone],
+    tasks: list[Task],
     lost_id: str,
-    policy: Optional[EscalationPolicy] = None,
+    policy: EscalationPolicy | None = None,
     reason: str = "heartbeat timeout",
-) -> List[dict]:
+) -> list[dict]:
     policy = policy or EscalationPolicy()
     by_drone = {d.id: d for d in drones}
     by_task = {t.id: t for t in tasks}
 
     lost = by_drone.get(lost_id)
-    events: List[dict] = []
+    events: list[dict] = []
     if lost is None or lost.state == DroneState.DOWN:
         return events
 

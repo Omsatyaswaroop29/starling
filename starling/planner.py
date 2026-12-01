@@ -1,9 +1,8 @@
 """Deterministic planner. The LLM produces intent (the spec); allocation is
 deterministic and explainable here - never delegated to the model."""
 from __future__ import annotations
-from typing import Dict, List
 
-from .domain import Task, Drone, DroneState, TaskStatus, Capability, TASK_CAP
+from .domain import TASK_CAP, Capability, Drone, DroneState, Task, TaskStatus
 
 DEFAULT_SPEC = {
     "tasks": [
@@ -18,21 +17,21 @@ DEFAULT_SPEC = {
 }
 
 
-def build_tasks(spec: dict) -> List[Task]:
+def build_tasks(spec: dict) -> list[Task]:
     out = []
     for i, t in enumerate(spec["tasks"], start=1):
         out.append(Task(id=f"T{i}", type=t["type"], zone=t["zone"], required_cap=TASK_CAP[t["type"]]))
     return out
 
 
-def allocate(spec: dict, drones: List[Drone]) -> List[Task]:
+def allocate(spec: dict, drones: list[Drone]) -> list[Task]:
     """Assign tasks to drone queues by capability. Mutates drones; returns tasks.
 
     Policy: thermal -> a dedicated thermal unit (prefer BRAVO); map -> a free
     mapper (prefer CHARLIE); sweeps -> round-robin across free sweepers. Any
     task with no capable, non-reserved unit is marked ESCALATED up front."""
     standby = set(spec.get("standby", []))
-    by_id: Dict[str, Drone] = {d.id: d for d in drones}
+    by_id: dict[str, Drone] = {d.id: d for d in drones}
     for d in drones:
         d.state = DroneState.STANDBY if d.id in standby else DroneState.IDLE
         d.queue = []
@@ -40,7 +39,7 @@ def allocate(spec: dict, drones: List[Drone]) -> List[Task]:
     tasks = build_tasks(spec)
     by_task = {t.id: t for t in tasks}
 
-    def available(cap: Capability) -> List[Drone]:
+    def available(cap: Capability) -> list[Drone]:
         return [d for d in drones if d.state != DroneState.STANDBY and cap in d.caps]
 
     def assign(task: Task, drone: Drone) -> None:
@@ -54,7 +53,8 @@ def allocate(spec: dict, drones: List[Drone]) -> List[Task]:
     # thermal first - it is the scarcest capability
     for t in [x for x in tasks if x.required_cap == Capability.THERMAL]:
         pool = available(Capability.THERMAL)
-        pick = by_id["BRAVO"] if ("BRAVO" in by_id and by_id["BRAVO"] in pool) else (pool[0] if pool else None)
+        bravo = by_id.get("BRAVO")
+        pick = bravo if bravo in pool else (pool[0] if pool else None)
         if pick:
             assign(t, pick)
         else:

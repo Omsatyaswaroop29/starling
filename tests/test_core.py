@@ -1,12 +1,17 @@
 """Tests for the core orchestration logic - planner, reallocation, policy,
-world, intent. Pure Python, no transport. Run: python -m tests.test_core"""
+world, intent. Pure Python, no transport."""
+from starling import intent, world
 from starling.domain import (
-    default_fleet, Drone, DroneState, TaskStatus, Capability, Task,
+    Capability,
+    Drone,
+    DroneState,
+    Task,
+    TaskStatus,
+    default_fleet,
 )
-from starling.planner import allocate, DEFAULT_SPEC
-from starling.reallocator import handle_loss
+from starling.planner import DEFAULT_SPEC, allocate
 from starling.policy import EscalationPolicy
-from starling import world, intent
+from starling.reallocator import handle_loss
 
 
 def _fresh():
@@ -58,7 +63,8 @@ def test_recover_sweeps_without_escalation():
 
 
 def test_policy_prefers_reserve_then_least_loaded():
-    a = Drone("A", frozenset({Capability.SWEEP})); a.queue = ["t0"]
+    a = Drone("A", frozenset({Capability.SWEEP}))
+    a.queue = ["t0"]
     b = Drone("B", frozenset({Capability.SWEEP}), state=DroneState.STANDBY)
     c = Drone("C", frozenset({Capability.SWEEP}))
     task = Task("T", "sweep", "BLK-1", Capability.SWEEP)
@@ -94,21 +100,3 @@ def test_intent_fallback_parses_default_mission():
     types = sorted(t["type"] for t in spec["tasks"])
     assert types == ["map", "sweep", "sweep", "sweep", "sweep", "thermal"]
     assert spec["standby"] == ["DELTA"]
-
-
-if __name__ == "__main__":
-    import sys
-    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
-    failed = 0
-    for fn in tests:
-        try:
-            fn()
-            print(f"  PASS  {fn.__name__}")
-        except AssertionError as e:
-            failed += 1
-            print(f"  FAIL  {fn.__name__}: {e}")
-        except Exception as e:  # noqa
-            failed += 1
-            print(f"  ERROR {fn.__name__}: {type(e).__name__}: {e}")
-    print(f"\n{len(tests) - failed}/{len(tests)} passed")
-    sys.exit(1 if failed else 0)

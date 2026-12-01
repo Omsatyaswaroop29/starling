@@ -5,9 +5,9 @@
   optimality_gap  cost / optimal_cost - 1                    (allocation quality)
 """
 from __future__ import annotations
+
 import math
 from itertools import permutations
-from typing import Dict, List
 
 from .domain import ZONES
 
@@ -20,7 +20,7 @@ def _route_time(start, ordered_zone_centers, speed=6.0) -> float:
     return t
 
 
-def route_costs(drones_by_id: Dict, paths: Dict[str, List[str]], tasks_by_id) -> Dict[str, float]:
+def route_costs(drones_by_id: dict, paths: dict[str, list[str]], tasks_by_id) -> dict[str, float]:
     out = {}
     for aid, p in paths.items():
         d = drones_by_id[aid]
@@ -29,11 +29,11 @@ def route_costs(drones_by_id: Dict, paths: Dict[str, List[str]], tasks_by_id) ->
     return out
 
 
-def makespan(costs: Dict[str, float]) -> float:
+def makespan(costs: dict[str, float]) -> float:
     return max(costs.values()) if costs else 0.0
 
 
-def total_travel(costs: Dict[str, float]) -> float:
+def total_travel(costs: dict[str, float]) -> float:
     return sum(costs.values())
 
 

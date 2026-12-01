@@ -7,14 +7,15 @@
 Run from the repo root:  python -m bench
 """
 from __future__ import annotations
+
 import math
 import random
 
-from starling.domain import default_fleet, Capability, DroneState, TaskStatus
+from starling import cbba, metrics
+from starling.cbba import REWARD, _Ag, _Tk
+from starling.cbba import cbba as solve
+from starling.domain import Capability, DroneState, TaskStatus, default_fleet
 from starling.planner import DEFAULT_SPEC
-from starling import cbba
-from starling.cbba import _Ag, _Tk, cbba as solve, REWARD
-from starling import metrics
 
 CAPS_POOL = [Capability.SWEEP, Capability.MAP, Capability.THERMAL]
 
@@ -72,14 +73,16 @@ def bench_quality(trials=500, n_agents=5, n_tasks=10, seed=7):
         _, cpath = solve(agents, tasks)
         gpath = greedy(agents, tasks)
         cc, gc = _costs(agents, cpath, tk), _costs(agents, gpath, tk)
-        cb_span += metrics.makespan(cc); cb_tot += metrics.total_travel(cc)
-        gr_span += metrics.makespan(gc); gr_tot += metrics.total_travel(gc)
-    return dict(
-        cbba_makespan=cb_span / trials, greedy_makespan=gr_span / trials,
-        cbba_travel=cb_tot / trials, greedy_travel=gr_tot / trials,
-        makespan_improve=100 * (gr_span - cb_span) / gr_span,
-        travel_improve=100 * (gr_tot - cb_tot) / gr_tot,
-    )
+        cb_span += metrics.makespan(cc)
+        cb_tot += metrics.total_travel(cc)
+        gr_span += metrics.makespan(gc)
+        gr_tot += metrics.total_travel(gc)
+    return {
+        "cbba_makespan": cb_span / trials, "greedy_makespan": gr_span / trials,
+        "cbba_travel": cb_tot / trials, "greedy_travel": gr_tot / trials,
+        "makespan_improve": 100 * (gr_span - cb_span) / gr_span,
+        "travel_improve": 100 * (gr_tot - cb_tot) / gr_tot,
+    }
 
 
 def bench_optimality(trials=200, n_agents=3, n_tasks=4, seed=11):
@@ -92,7 +95,7 @@ def bench_optimality(trials=200, n_agents=3, n_tasks=4, seed=11):
         cb = metrics.makespan(_costs(agents, cpath, tk))
         opt = metrics.brute_force_min_makespan(agents, tasks)
         gap += (cb / opt - 1.0) if opt > 0 else 0.0
-    return dict(mean_optimality_gap_pct=100 * gap / trials)
+    return {"mean_optimality_gap_pct": 100 * gap / trials}
 
 
 def bench_recovery(trials=1000, seed=3):
@@ -108,8 +111,8 @@ def bench_recovery(trials=1000, seed=3):
             escalated += 1
         else:
             recovered += 1
-    return dict(auto_recovered_pct=100 * recovered / trials,
-                escalated_pct=100 * escalated / trials)
+    return {"auto_recovered_pct": 100 * recovered / trials,
+                "escalated_pct": 100 * escalated / trials}
 
 
 if __name__ == "__main__":

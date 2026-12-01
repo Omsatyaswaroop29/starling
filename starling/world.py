@@ -2,10 +2,10 @@
 copy of this and reports telemetry; the orchestrator never trusts a position it
 did not hear. Deterministic so it can be unit-tested."""
 from __future__ import annotations
-import math
-from typing import List
 
-from .domain import Drone, Task, DroneState, TaskStatus, ZONES
+import math
+
+from .domain import ZONES, Drone, DroneState, Task, TaskStatus
 
 SPEED = 6.0
 WORK_RATE = 2.2
@@ -23,9 +23,9 @@ def _step_toward(d: Drone, tx: float, ty: float) -> None:
         d.y += dy / dist * SPEED
 
 
-def tick(drones: List[Drone], tasks: List[Task]) -> List[dict]:
+def tick(drones: list[Drone], tasks: list[Task]) -> list[dict]:
     by_task = {t.id: t for t in tasks}
-    events: List[dict] = []
+    events: list[dict] = []
     for d in drones:
         if d.state in (DroneState.DOWN, DroneState.STANDBY):
             continue
@@ -55,7 +55,7 @@ def tick(drones: List[Drone], tasks: List[Task]) -> List[dict]:
     return events
 
 
-def mission_phase(tasks: List[Task]) -> str:
+def mission_phase(tasks: list[Task]) -> str:
     if all(t.status in (TaskStatus.DONE, TaskStatus.ESCALATED) for t in tasks):
         return "escalated" if any(t.status == TaskStatus.ESCALATED for t in tasks) else "complete"
     return "running"
