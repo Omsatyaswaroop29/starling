@@ -9,7 +9,6 @@ Run from the repo root after `make proto`:
 """
 from __future__ import annotations
 
-import json
 import threading
 import time
 from collections import deque
@@ -22,8 +21,9 @@ import mission_pb2_grpc as rpc
 from starling import world
 from starling.domain import DroneState, TaskStatus, default_fleet
 from starling.phi_accrual import PhiAccrualDetector
-from starling.planner import DEFAULT_SPEC, plan, reallocate
+from starling.planner import plan, reallocate
 from starling.policy import EscalationPolicy
+from starling.spec import DEFAULT_SPEC, SpecError
 
 WATCH_INTERVAL = 0.5
 # the only states an agent may report about itself; STANDBY and DOWN belong to the orchestrator
@@ -119,9 +119,14 @@ class OrchestratorServicer(rpc.OrchestratorServicer):
 
     def StartMission(self, request, context):
         with self._lock:
-            spec = json.loads(request.json) if request.json else DEFAULT_SPEC
-            self._fleet = default_fleet()
-            self._tasks = plan(spec, self._fleet)
+            fleet = default_fleet()
+            try:
+                tasks = plan(request.json or DEFAULT_SPEC, fleet)
+            except SpecError as e:
+                # an invalid spec changes nothing: the current mission, if any, keeps running
+                self._log(f"mission spec REJECTED: {e}")
+                return pb.StartReply(ok=False, tasks=0, error=str(e))
+            self._fleet, self._tasks = fleet, tasks
             self._escalations = []
             self._feed.clear()
             self._last_phase_logged = None

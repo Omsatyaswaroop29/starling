@@ -2,7 +2,8 @@
 from starling import cbba, planner
 from starling.cbba import bridge_graph, cbba_decentralized, ring_graph
 from starling.domain import Capability, DroneState, TaskStatus, default_fleet
-from starling.planner import DEFAULT_SPEC, auction_tasks, bidders, build_tasks
+from starling.planner import auction_tasks, bidders, build_tasks
+from starling.spec import DEFAULT_SPEC
 
 
 def _fresh():
@@ -109,7 +110,7 @@ def test_decentralized_recovery_over_partial_graph_promotes_reserve():
     # into the re-auction, here over a ring instead of a central node.
     fleet = default_fleet()
     for d in fleet:
-        d.state = DroneState.STANDBY if d.id in DEFAULT_SPEC["standby"] else DroneState.IDLE
+        d.state = DroneState.STANDBY if d.id in DEFAULT_SPEC.standby else DroneState.IDLE
     fleet = [d for d in fleet if d.id != "BRAVO"]
     agents, tasks, assignment, path = _decentralized_assignment(
         ring_graph, fleet=fleet, exclude_standby=False)

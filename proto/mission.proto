@@ -33,7 +33,11 @@ message HeartbeatReply {
 
 // ---- operator/CLI -> orchestrator ----
 message MissionSpecMsg { string json = 1; }      // spec as JSON
-message StartReply { bool ok = 1; int32 tasks = 2; }
+message StartReply {
+  bool ok = 1;
+  int32 tasks = 2;
+  string error = 3;   // why the spec was rejected, when ok is false
+}
 
 message FaultRequest { string drone_id = 1; }    // operator-injected fault
 message FaultReply { bool ok = 1; }

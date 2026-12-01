@@ -15,7 +15,7 @@ from starling import metrics, planner
 from starling.cbba import REWARD, AuctionTask, Bidder
 from starling.cbba import cbba as solve
 from starling.domain import Capability, DroneState, TaskStatus, default_fleet
-from starling.planner import DEFAULT_SPEC
+from starling.spec import DEFAULT_SPEC
 
 CAPS_POOL = [Capability.SWEEP, Capability.MAP, Capability.THERMAL]
 

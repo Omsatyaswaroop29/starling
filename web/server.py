@@ -264,9 +264,19 @@ class Handler(BaseHTTPRequestHandler):
         stub = rpc.OrchestratorStub(chan)
         if self.path == "/start":
             nl = (body.get("nl") or "").strip()
-            spec = intent.parse(nl) if nl else None
-            reply = stub.StartMission(pb.MissionSpecMsg(json=json.dumps(spec) if spec else ""))
-            self._json({"ok": reply.ok, "tasks": reply.tasks})
+            spec_json, note = "", None   # blank command = the built-in default mission
+            if nl:
+                try:
+                    result = intent.parse(nl)
+                except intent.IntentError as e:
+                    self._json({"ok": False, "error": str(e)}, code=400)
+                    return
+                spec_json, note = result.spec.model_dump_json(), result.llm_error
+            reply = stub.StartMission(pb.MissionSpecMsg(json=spec_json))
+            if not reply.ok:
+                self._json({"ok": False, "error": reply.error}, code=400)
+                return
+            self._json({"ok": True, "tasks": reply.tasks, "llm_error": note})
         elif self.path == "/fault":
             reply = stub.InjectFault(pb.FaultRequest(drone_id=body.get("drone_id", "")))
             self._json({"ok": reply.ok})

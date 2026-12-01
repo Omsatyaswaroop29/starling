@@ -4,8 +4,9 @@ import inspect
 
 from starling import cbba, intent, planner, policy, world
 from starling.domain import DRONE_DEFS, Capability, DroneState, TaskStatus, default_fleet
-from starling.planner import DEFAULT_SPEC, plan, reallocate
+from starling.planner import plan, reallocate
 from starling.policy import EscalationPolicy
+from starling.spec import DEFAULT_SPEC
 
 
 def _fresh():
@@ -33,7 +34,7 @@ def test_allocation_code_names_no_unit():
     unit_ids = [d[0] for d in DRONE_DEFS]
     for module in (planner, cbba, policy):
         source = inspect.getsource(module)
-        found = [u for u in unit_ids if u in source.replace('"standby": ["DELTA"]', "")]
+        found = [u for u in unit_ids if u in source]
         assert not found, f"{module.__name__} mentions {found}"
 
 
@@ -120,10 +121,9 @@ def test_world_runs_mission_to_completion():
 
 
 def test_intent_fallback_parses_default_mission():
-    spec = intent.parse(
+    result = intent.parse(
         "Sweep the four blocks, run thermal over the collapse, map the corridor, keep one on standby.",
         use_llm=False,
     )
-    types = sorted(t["type"] for t in spec["tasks"])
-    assert types == ["map", "sweep", "sweep", "sweep", "sweep", "thermal"]
-    assert spec["standby"] == ["DELTA"]
+    assert result.source == "rules"
+    assert result.spec == DEFAULT_SPEC

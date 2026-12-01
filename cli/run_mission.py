@@ -9,7 +9,7 @@ front-end. Run from the repo root after `make proto`:
 from __future__ import annotations
 
 import argparse
-import json
+import sys
 import time
 
 import grpc
@@ -47,14 +47,23 @@ def main():
 
     if args.spec:
         with open(args.spec) as fh:
-            spec = json.load(fh)
+            spec_json = fh.read()  # validated by the orchestrator against its fleet
     else:
-        spec = intent.parse(args.nl)  # LLM if ANTHROPIC_API_KEY set, else fallback
-    print("mission spec:", json.dumps(spec), flush=True)
+        try:
+            result = intent.parse(args.nl)  # Claude if ANTHROPIC_API_KEY is set, else the rules parser
+        except intent.IntentError as e:
+            sys.exit(f"could not turn that into a mission: {e}")
+        if result.llm_error:
+            print(f"model call failed ({result.llm_error}); used the rules parser instead", flush=True)
+        print(f"intent parsed by: {result.source}", flush=True)
+        spec_json = result.spec.model_dump_json()
+    print("mission spec:", spec_json, flush=True)
 
     chan = grpc.insecure_channel(args.addr)
     stub = rpc.OrchestratorStub(chan)
-    reply = stub.StartMission(pb.MissionSpecMsg(json=json.dumps(spec)))
+    reply = stub.StartMission(pb.MissionSpecMsg(json=spec_json))
+    if not reply.ok:
+        sys.exit(f"orchestrator rejected the spec: {reply.error}")
     print(f"started: {reply.tasks} tasks\n", flush=True)
 
     injected = not args.fault

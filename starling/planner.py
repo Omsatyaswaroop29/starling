@@ -13,24 +13,21 @@ from collections.abc import Mapping
 from .cbba import REWARD, AuctionTask, Bidder, cbba
 from .domain import TASK_CAP, ZONES, Drone, DroneState, Task, TaskStatus, Zone
 from .policy import EscalationPolicy
-
-DEFAULT_SPEC = {
-    "tasks": [
-        {"type": "sweep", "zone": "BLK-1"},
-        {"type": "sweep", "zone": "BLK-2"},
-        {"type": "sweep", "zone": "BLK-3"},
-        {"type": "sweep", "zone": "BLK-4"},
-        {"type": "thermal", "zone": "COLLAPSE"},
-        {"type": "map", "zone": "CORRIDOR"},
-    ],
-    "standby": ["DELTA"],
-}
+from .spec import MissionSpec, SpecContext, context_for, validate_spec
 
 
-def build_tasks(spec: dict) -> list[Task]:
+def world_context(drones: list[Drone], zones: Mapping[str, Zone] = ZONES) -> SpecContext:
+    """What a spec may refer to in this world: its zones (minus staging areas) and its units."""
+    return context_for(
+        zones=(z.id for z in zones.values() if z.kind != "staging"),
+        units=(d.id for d in drones),
+    )
+
+
+def build_tasks(spec: MissionSpec) -> list[Task]:
     return [
-        Task(id=f"T{i}", type=t["type"], zone=t["zone"], required_cap=TASK_CAP[t["type"]])
-        for i, t in enumerate(spec["tasks"], start=1)
+        Task(id=f"T{i}", type=t.type, zone=t.zone, required_cap=TASK_CAP[t.type])
+        for i, t in enumerate(spec.tasks, start=1)
     ]
 
 
@@ -51,12 +48,16 @@ def auction_tasks(tasks: list[Task], zones: Mapping[str, Zone] = ZONES) -> list[
     ]
 
 
-def plan(spec: dict, drones: list[Drone], zones: Mapping[str, Zone] = ZONES) -> list[Task]:
+def plan(spec: MissionSpec | dict | str, drones: list[Drone],
+         zones: Mapping[str, Zone] = ZONES) -> list[Task]:
     """Allocate a fresh mission. Mutates the drones' queues; returns the tasks.
 
-    Units listed in spec['standby'] are held out of the auction as a reserve.
-    A task that no active unit is capable of is escalated up front."""
-    standby = set(spec.get("standby", []))
+    The spec is validated against this fleet and these zones first; an invalid
+    one raises SpecError and nothing is planned. Units on standby are held out
+    of the auction as a reserve. A task that no active unit is capable of is
+    escalated up front."""
+    spec = validate_spec(spec, world_context(drones, zones))
+    standby = set(spec.standby)
     for d in drones:
         d.state = DroneState.STANDBY if d.id in standby else DroneState.IDLE
         d.queue = []
