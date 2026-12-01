@@ -1,6 +1,8 @@
 """Tests for the CBBA allocator and CBBA-based recovery. Pure Python."""
+import pytest
+
 from starling import cbba, planner
-from starling.cbba import bridge_graph, cbba_decentralized, ring_graph
+from starling.cbba import REWARD, AuctionTask, Bidder, bridge_graph, cbba_decentralized, ring_graph
 from starling.domain import Capability, DroneState, TaskStatus, default_fleet
 from starling.planner import auction_tasks, bidders, build_tasks
 from starling.spec import DEFAULT_SPEC
@@ -116,3 +118,39 @@ def test_decentralized_recovery_over_partial_graph_promotes_reserve():
         ring_graph, fleet=fleet, exclude_standby=False)
     thermal = [t for t in tasks if t.required_cap == Capability.THERMAL][0]
     assert assignment[thermal.id] == "DELTA", "only DELTA can cover thermal once BRAVO is gone"
+
+
+# ---------------------------------------------------------------------------
+# Convergence. Travel is shared between nearby tasks, so a task can be worth
+# MORE to a unit once a neighbouring task is already in its bundle. Raw
+# marginal bids therefore rise as a bundle grows, which breaks the diminishing-
+# marginal-gain property CBBA needs: two units outbid and release each other
+# forever. This is the smallest instance found that does it (2 units, 4 tasks).
+# ---------------------------------------------------------------------------
+def _oscillating_instance():
+    sweep = Capability.SWEEP
+    agents = [Bidder("A0", frozenset({sweep}), 140, 312), Bidder("A1", frozenset({sweep}), 84, 5)]
+    tasks = [AuctionTask(f"T{j}", sweep, x, y, REWARD[sweep])
+             for j, (x, y) in enumerate([(212, 227), (49, 216), (29, 255), (335, 326)])]
+    return agents, tasks
+
+
+@pytest.mark.xfail(strict=True, reason="raw marginal bids are not monotone; the auction cycles to max_iters")
+def test_auction_settles_and_assigns_every_task_on_a_non_submodular_instance():
+    agents, tasks = _oscillating_instance()
+    settled, path = cbba.cbba(agents, tasks, max_iters=200)
+    one_more, _ = cbba.cbba(agents, tasks, max_iters=201)
+    assert settled == one_more, "the result must not depend on which iteration the loop stopped at"
+    assert all(winner is not None for winner in settled.values()), "both units can do every task"
+    assert sorted(t for p in path.values() for t in p) == sorted(settled), "each task in exactly one path"
+
+
+@pytest.mark.xfail(strict=True, reason="same defect in the neighbour-gossip variant")
+def test_decentralized_auction_settles_on_the_same_instance():
+    agents, tasks = _oscillating_instance()
+    graph = ring_graph([a.id for a in agents])
+    settled, path = cbba_decentralized(agents, tasks, graph, max_rounds=300)
+    one_more, _ = cbba_decentralized(agents, tasks, graph, max_rounds=301)
+    assert settled == one_more
+    assert all(winner is not None for winner in settled.values())
+    assert sorted(t for p in path.values() for t in p) == sorted(settled)
