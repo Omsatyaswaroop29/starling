@@ -77,6 +77,9 @@ result     5/6 tasks done, 1 escalated
 Times are simulated seconds; the run itself takes under a second. Try `--no-faults`,
 `--lose CHARLIE@20`, or `--nl "map the corridor"`.
 
+To watch it instead of reading it, `python -m starling.replay` writes `replay.html`: the same mission as an
+animated page, with play, speed and scrub controls ([see it move](docs/replay.gif)).
+
 ## What is simulated, and what is not built
 
 Read this before the results.
@@ -231,16 +234,17 @@ Start a mission from the page, or with `python -m cli.run_mission --nl "sweep th
 for real, kill its process (`kill -9`). The orchestrator's φ-accrual failure detector notices the missing
 heartbeats and recovers; nothing tells it the unit is gone. `make stop-agents` cleans up.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/dashboard-dark.png">
-  <img src="docs/dashboard-light.png" alt="The dashboard after two units were lost: the fleet map, a highlighted panel listing the thermal task that needs a person and why, the units and tasks tables, and the event log.">
-</picture>
+![A recorded mission playing back: three units fly to their zones, one is lost and the reserve takes over its work, a second is lost and the thermal task moves to a panel that says it needs a person, and the remaining tasks finish.](docs/replay.gif)
+
+That recording is the replay page, which is the dashboard itself fed recorded frames instead of a live
+orchestrator. Units glide between reported positions, leave a trail, and show a dashed line to where they
+are headed; each zone shows the progress of its tasks along its lower edge.
 
 Both servers are for local use only. See the limitations above.
 
 ## Tests and CI
 
-`make check` runs what CI runs on Python 3.10, 3.12 and 3.13: lint, 175 tests, a benchmark smoke run, the
+`make check` runs what CI runs on Python 3.10, 3.12 and 3.13: lint, 184 tests, a benchmark smoke run, the
 eval gate and the demo.
 
 - The planner, auction, recovery, escalation policy and failure detector are tested directly, including
@@ -252,6 +256,8 @@ eval gate and the demo.
   same reply cases, malformed arguments, rate-limit retries and an unreachable endpoint.
 - Five tests run the orchestrator and four agents over real gRPC, and twelve run the dashboard over real
   HTTP.
+- The replay recording is checked against the demo: same events, units that never move faster than the
+  simulation allows, and a page that loads nothing from anywhere else.
 - The eval harness is itself tested: gold specs validate, a perfect parser scores 100%, and a crashing
   one fails every case.
 - This README is tested. `tests/test_readme.py` re-derives the demo output, the benchmark and eval
@@ -271,14 +277,15 @@ starling/            the core, with no network code
   phi_accrual.py     heartbeat failure detector
   world.py           the simulation step
   demo.py            the quickstart
+  replay.py          the same mission recorded as an animated page
 orchestrator/        gRPC server: plans, watches heartbeats, recovers, streams state
 agent/               one simulated unit per process
 cli/                 start a mission from the terminal
-web/                 dashboard: an HTTP bridge and one static page
+web/                 dashboard: an HTTP bridge and one page, shared with the replay
 evals/               golden cases and the eval runner
 bench.py             allocation and recovery benchmarks
 proto/               the gRPC contract
-tests/               175 tests
+tests/               184 tests
 docs/                design notes with references, and the diagram source
 ```
 

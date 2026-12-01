@@ -18,6 +18,7 @@ mission_pb2_grpc.py
 # Runtime output
 logs/
 evals/results/
+replay.html
 
 # Secrets and local config
 .env

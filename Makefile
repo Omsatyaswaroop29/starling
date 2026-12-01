@@ -1,6 +1,6 @@
 PY ?= python3
 
-.PHONY: install install-dev demo proto test lint bench eval eval-llm eval-llm-smoke eval-report check orchestrator agents stop-agents dashboard clean
+.PHONY: install install-dev demo replay proto test lint bench eval eval-llm eval-llm-smoke eval-report check orchestrator agents stop-agents dashboard clean
 
 install:
 	$(PY) -m pip install -r requirements.txt
@@ -12,6 +12,10 @@ install-dev:
 # the whole loop in one process, about a second, no key and no network
 demo:
 	$(PY) -m starling.demo
+
+# the same mission as an animated page: units fly, one drops out, work moves, one task needs a person
+replay:
+	$(PY) -m starling.replay
 
 # generate gRPC stubs (mission_pb2.py, mission_pb2_grpc.py) at repo root
 proto:

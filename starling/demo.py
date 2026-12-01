@@ -44,8 +44,18 @@ def _parse_losses(items: list[str], unit_ids: list[str]) -> dict[int, list[str]]
     return by_tick
 
 
-def run(command: str = DEFAULT_COMMAND, losses: list[str] | None = None, out=print) -> dict:
-    """Run one simulated mission and narrate it through `out`. Returns a summary."""
+def run(command: str = DEFAULT_COMMAND, losses: list[str] | None = None, out=print,
+        on_tick=None, on_event=None) -> dict:
+    """Run one simulated mission and narrate it through `out`. Returns a summary.
+
+    Two optional hooks let a caller record the run instead of only reading about it:
+    on_tick(tick, fleet, tasks) after planning and after every simulation step, and
+    on_event(tick, kind, text) for each thing that happened (kind is one of start,
+    lost, moved, escalated, done, end)."""
+    def note(tick: int, kind: str, text: str) -> None:
+        if on_event:
+            on_event(tick, kind, text)
+
     fleet = default_fleet()
     loss_at = _parse_losses(DEFAULT_LOSSES if losses is None else losses, [d.id for d in fleet])
 
@@ -59,6 +69,8 @@ def run(command: str = DEFAULT_COMMAND, losses: list[str] | None = None, out=pri
         out("           nothing was planned; the operator is asked to rephrase")
         return {"phase": "refused", "reason": str(e)}
 
+    if on_tick:
+        on_tick(0, fleet, tasks)
     if result.llm_error:
         out(f"           model call failed ({result.llm_error}); the rules parser took over")
     hint = "" if providers.configured() else "  (no model configured; see \"Choosing a model\" in the README)"
@@ -83,6 +95,7 @@ def run(command: str = DEFAULT_COMMAND, losses: list[str] | None = None, out=pri
 
     escalations: list[str] = []
     out(f"{stamp(0)}  mission start")
+    note(0, "start", f"mission start: {len(tasks)} tasks, reserve {reserve}")
     tick = 0
     for tick in range(1, MAX_TICKS + 1):
         for unit in loss_at.get(tick, []):
@@ -91,31 +104,39 @@ def run(command: str = DEFAULT_COMMAND, losses: list[str] | None = None, out=pri
                 continue
             alive = sum(1 for d in fleet if d.state != DroneState.DOWN)
             out(f"{stamp(tick)}  LOST {unit}  ->  re-auction over {alive} surviving unit{'s' * (alive != 1)}")
+            note(tick, "lost", f"LOST {unit}: re-auction over {alive} surviving unit{'s' * (alive != 1)}")
             for e in events:
                 if e["type"] == "reallocate":
-                    note = "  (reserve activated)" if e["reserve"] else ""
-                    out(f"            {label[e['task']]}  ->  {e['to']}{note}")
+                    reserve_note = "  (reserve activated)" if e["reserve"] else ""
+                    out(f"            {label[e['task']]}  ->  {e['to']}{reserve_note}")
+                    note(tick, "moved", f"{label[e['task']]} moved to {e['to']}"
+                                        + (" (reserve activated)" if e["reserve"] else ""))
                 elif e["type"] == "escalate":
                     escalations.append(f"{label[e['task']]}: {e['reason']}")
                     out(f"            {label[e['task']]}  ->  ESCALATED TO HUMAN: {e['reason']}")
+                    note(tick, "escalated", f"{e['task']}: {e['reason']}")
             if len(events) == 1:
                 out("            it held no unfinished work; nothing to move")
         for e in world.tick(fleet, tasks):
             if e["type"] == "complete":
                 out(f"{stamp(tick)}  DONE {label[e['task']]} by {e['drone']}")
+                note(tick, "done", f"DONE {label[e['task']]} by {e['drone']}")
+        if on_tick:
+            on_tick(tick, fleet, tasks)
         if world.mission_phase(tasks) != "running":
             break
 
     phase = world.mission_phase(tasks)
     done = sum(1 for t in tasks if t.status == TaskStatus.DONE)
     out(f"{stamp(tick)}  mission ended\n")
+    note(tick, "end", f"mission ended: {done} of {len(tasks)} tasks done, {len(escalations)} escalated")
     out(f"result     {done}/{len(tasks)} tasks done, {len(escalations)} escalated")
     for line in escalations:
         out(f"           needs a human decision: {line}")
     if phase == "complete":
         out("           every task completed without human intervention")
     return {"phase": phase, "done": done, "tasks": len(tasks), "escalations": escalations,
-            "seconds": tick * TICK_SECONDS, "source": result.source}
+            "seconds": tick * TICK_SECONDS, "source": result.source, "parsed_by": result.parsed_by}
 
 
 def main(argv: list[str] | None = None) -> int:
