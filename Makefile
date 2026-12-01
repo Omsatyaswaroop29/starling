@@ -1,6 +1,13 @@
 PY ?= python3
 
-.PHONY: demo proto test lint bench eval eval-llm check orchestrator agents dashboard clean
+.PHONY: install install-dev demo proto test lint bench eval eval-llm check orchestrator agents stop-agents dashboard clean
+
+install:
+	$(PY) -m pip install -r requirements.txt
+
+# adds the Anthropic SDK, pytest and ruff
+install-dev:
+	$(PY) -m pip install -r requirements-dev.txt
 
 # the whole loop in one process, about a second, no key and no network
 demo:
@@ -33,12 +40,12 @@ eval-llm:
 	$(PY) -m starling.llm_log
 
 # everything CI runs
-check: lint test bench eval
+check: lint test bench eval demo
 
 orchestrator:
 	$(PY) -m orchestrator.server
 
-# live browser view of the fleet - open http://localhost:8765
+# live browser view of the fleet - open http://127.0.0.1:8765
 dashboard:
 	$(PY) -m web.server
 
@@ -48,6 +55,9 @@ agents:
 	$(PY) -m agent.drone_agent BRAVO &
 	$(PY) -m agent.drone_agent CHARLIE &
 	$(PY) -m agent.drone_agent DELTA &
+
+stop-agents:
+	-pkill -f "agent.drone_agent"
 
 clean:
 	rm -f mission_pb2.py mission_pb2_grpc.py

@@ -1,5 +1,6 @@
-grpcio>=1.60
-grpcio-tools>=1.60
-protobuf>=4.25
-# optional: enables LLM intent parsing in the CLI (falls back to keyword parse without it)
-# anthropic>=0.40
+# Runtime dependencies, pinned to exact versions. Python 3.10+.
+# Each pin was at least two weeks old when chosen (2026-12-01); bump deliberately, then run `make check`.
+pydantic==2.14.3
+grpcio==1.85.1
+grpcio-tools==1.85.1   # only needed to generate the stubs (`make proto`)
+protobuf==7.36.2

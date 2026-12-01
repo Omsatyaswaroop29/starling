@@ -71,9 +71,6 @@ class Drone:
     x: float = 320.0
     y: float = 545.0
 
-    def can(self, cap: Capability) -> bool:
-        return cap in self.caps
-
 
 # id, capabilities, home (x, y)
 DRONE_DEFS = [

@@ -6,6 +6,8 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Om Satya Swaroop Arepalli" }]
+# This file holds metadata and tool configuration. The project is run from the
+# repo root, not installed; dependencies are pinned in requirements*.txt.
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,5 @@
+# Everything needed to run `make check`.
+-r requirements.txt
+-r requirements-llm.txt   # the model path is tested through the real SDK with a faked transport
+pytest==9.2.0
+ruff==0.17.5
