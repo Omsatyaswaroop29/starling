@@ -1,0 +1,136 @@
+"""Tests for the CBBA allocator and CBBA-based recovery. Pure Python.
+Run: python -m tests.test_cbba"""
+from starling.domain import default_fleet, DroneState, TaskStatus, Capability
+from starling.planner import DEFAULT_SPEC, build_tasks
+from starling import cbba
+from starling.cbba import _agents_from, _tasks_from, cbba_decentralized, ring_graph, bridge_graph
+
+
+def _fresh():
+    fleet = default_fleet()
+    tasks = cbba.plan(DEFAULT_SPEC, fleet)
+    return fleet, tasks
+
+
+def test_conflict_free_every_task_assigned_once():
+    fleet, tasks = _fresh()
+    winners = [t.assigned_to for t in tasks]
+    assert all(w is not None for w in winners), "every task has a winner"
+    # each task appears in exactly one drone queue
+    all_queued = [tid for d in fleet for tid in d.queue]
+    assert sorted(all_queued) == sorted(t.id for t in tasks), "no duplicate/missing assignments"
+
+
+def test_thermal_role_is_emergent_not_hardcoded():
+    fleet, tasks = _fresh()
+    by = {d.id: d for d in fleet}
+    thermal = [t for t in tasks if t.required_cap == Capability.THERMAL][0]
+    # whoever won thermal MUST be thermal-capable - the auction enforces it
+    assert thermal.assigned_to is not None
+    assert Capability.THERMAL in by[thermal.assigned_to].caps
+
+
+def test_load_is_spread_across_units():
+    fleet, tasks = _fresh()
+    working = [d for d in fleet if d.state != DroneState.STANDBY and d.queue]
+    assert len(working) >= 2, "auction should spread work, not dump it on one unit"
+
+
+def test_recovery_reassigns_when_capable_survivor_exists():
+    fleet, tasks = _fresh()
+    by = {d.id: d for d in fleet}
+    victim = next(d.id for d in fleet if Capability.THERMAL not in d.caps and d.queue)
+    events = cbba.reallocate(fleet, tasks, victim)
+    assert by[victim].state == DroneState.DOWN
+    assert all(t.status != TaskStatus.ESCALATED for t in tasks), "capable survivors absorb the work"
+    assert any(e["type"] == "reallocate" for e in events)
+
+
+def test_recovery_escalates_when_capability_exhausted():
+    fleet, tasks = _fresh()
+    thermal_units = [d.id for d in fleet if Capability.THERMAL in d.caps]
+    last = None
+    for uid in thermal_units:
+        ev = cbba.reallocate(fleet, tasks, uid)
+        last = ev
+    thermal = [t for t in tasks if t.required_cap == Capability.THERMAL][0]
+    assert thermal.status == TaskStatus.ESCALATED
+    assert any(e["type"] == "escalate" for e in last)
+
+
+def test_cbba_terminates_and_is_stable():
+    # running twice on identical input yields identical assignment
+    f1, t1 = _fresh()
+    f2, t2 = _fresh()
+    a1 = {t.id: t.assigned_to for t in t1}
+    a2 = {t.id: t.assigned_to for t in t2}
+    assert a1 == a2, "deterministic, converged assignment"
+
+
+def _decentralized_assignment(graph_fn, fleet=None, exclude_standby=True):
+    fleet = fleet if fleet is not None else default_fleet()
+    agents = _agents_from(fleet, exclude_standby=exclude_standby)
+    tasks = build_tasks(DEFAULT_SPEC)
+    graph = graph_fn([a.id for a in agents])
+    assignment, path = cbba_decentralized(agents, _tasks_from(tasks), graph)
+    return agents, tasks, assignment, path
+
+
+def test_decentralized_matches_centralized_on_a_complete_graph():
+    agents = _agents_from(default_fleet())
+    tasks = _tasks_from(build_tasks(DEFAULT_SPEC))
+    complete = {a.id: [o.id for o in agents if o.id != a.id] for a in agents}
+    central, _ = cbba.cbba(agents, tasks)
+    decentral, _ = cbba_decentralized(agents, tasks, complete)
+    assert central == decentral, "same auction, full graph - results must agree"
+
+
+def test_decentralized_conflict_free_over_a_ring_no_central_node():
+    agents, tasks, assignment, path = _decentralized_assignment(ring_graph)
+    assert all(w is not None for w in assignment.values()), "every task has a winner over a ring"
+    all_queued = [tid for p in path.values() for tid in p]
+    assert sorted(all_queued) == sorted(assignment.keys()), "no duplicate/missing assignments"
+    by_id = {a.id: a for a in agents}
+    for t in tasks:
+        winner = assignment[t.id]
+        assert t.required_cap in by_id[winner].caps, "ring consensus still respects capability gating"
+
+
+def test_decentralized_conflict_free_across_a_bridge_multi_hop():
+    agents, tasks, assignment, path = _decentralized_assignment(bridge_graph)
+    assert all(w is not None for w in assignment.values()), "info must cross the single bridge edge"
+    all_queued = [tid for p in path.values() for tid in p]
+    assert sorted(all_queued) == sorted(assignment.keys()), "no duplicates even with one bridge hop"
+
+
+def test_decentralized_recovery_over_partial_graph_promotes_reserve():
+    # DEFAULT_SPEC holds DELTA in reserve (standby); BRAVO, the only other
+    # thermal unit, is then lost. Admitting DELTA (exclude_standby=False) is
+    # exactly what reallocate() does on a real loss - the reserve gets pulled
+    # into the re-auction, here over a ring instead of a central node.
+    fleet = default_fleet()
+    for d in fleet:
+        d.state = DroneState.STANDBY if d.id in DEFAULT_SPEC["standby"] else DroneState.IDLE
+    fleet = [d for d in fleet if d.id != "BRAVO"]
+    agents, tasks, assignment, path = _decentralized_assignment(
+        ring_graph, fleet=fleet, exclude_standby=False)
+    thermal = [t for t in tasks if t.required_cap == Capability.THERMAL][0]
+    assert assignment[thermal.id] == "DELTA", "only DELTA can cover thermal once BRAVO is gone"
+
+
+if __name__ == "__main__":
+    import sys
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
+    failed = 0
+    for fn in tests:
+        try:
+            fn()
+            print(f"  PASS  {fn.__name__}")
+        except AssertionError as e:
+            failed += 1
+            print(f"  FAIL  {fn.__name__}: {e}")
+        except Exception as e:  # noqa
+            failed += 1
+            print(f"  ERROR {fn.__name__}: {type(e).__name__}: {e}")
+    print(f"\n{len(tests) - failed}/{len(tests)} passed")
+    sys.exit(1 if failed else 0)
