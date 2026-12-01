@@ -15,6 +15,9 @@ Which one is used comes from the environment (see `resolve`):
   STARLING_PROVIDER   anthropic | gemini | ollama | openai   (optional; inferred from the keys below)
   STARLING_MODEL      model id                               (optional for anthropic and gemini)
   STARLING_BASE_URL   endpoint for `openai`, e.g. https://openrouter.ai/api/v1
+  STARLING_REASONING_EFFORT   optional, OpenAI-compatible providers only: e.g. minimal | low | medium | high.
+                      Thinking models spend seconds reasoning before a tool call; for extraction
+                      into a closed schema, less is usually enough. Measure it with the eval.
   ANTHROPIC_API_KEY / GEMINI_API_KEY / OPENAI_API_KEY
 
 A provider never decides anything about the mission. It carries a request and
@@ -34,6 +37,7 @@ from typing import Any
 PROVIDER_ENV = "STARLING_PROVIDER"
 MODEL_ENV = "STARLING_MODEL"
 BASE_URL_ENV = "STARLING_BASE_URL"
+EFFORT_ENV = "STARLING_REASONING_EFFORT"
 
 ANTHROPIC_DEFAULT_MODEL = "claude-haiku-5-5"  # extraction into a closed schema is small-model work
 GEMINI_DEFAULT_MODEL = "gemini-3.8-flash"     # on Google's free tier when this was written; check yours
@@ -78,6 +82,7 @@ class AnthropicProvider:
 
     def __init__(self, model: str | None = None, client=None):
         self.model = model or ANTHROPIC_DEFAULT_MODEL
+        self.label = f"anthropic: {self.model}"
         if client is None:
             try:
                 import anthropic  # optional dependency
@@ -139,10 +144,13 @@ def portable_schema(schema: dict) -> dict:
 
 class OpenAICompatibleProvider:
     def __init__(self, model: str, base_url: str, api_key: str | None = None, name: str = "openai",
-                 timeout: float = 60.0, max_retries: int = 4, backoff: float = 2.0, sleep=time.sleep):
+                 timeout: float = 60.0, max_retries: int = 4, backoff: float = 2.0, sleep=time.sleep,
+                 reasoning_effort: str | None = None):
         if not model:
             raise ProviderError(f"set {MODEL_ENV} to the model id this endpoint should use")
         self.model, self.name = model, name
+        self.reasoning_effort = reasoning_effort or None
+        self.label = f"{name}: {model}" + (f", reasoning effort {reasoning_effort}" if reasoning_effort else "")
         self.url = base_url.rstrip("/") + "/chat/completions"
         self.api_key = api_key
         self.timeout, self.max_retries, self.backoff, self._sleep = timeout, max_retries, backoff, sleep
@@ -186,6 +194,8 @@ class OpenAICompatibleProvider:
                                     "parameters": portable_schema(t.schema)}} for t in tools],
             "tool_choice": "auto",
         }
+        if self.reasoning_effort:  # sent only when asked for: not every endpoint or model accepts it
+            body["reasoning_effort"] = self.reasoning_effort
         data, retries = self._post(body)
         try:
             choice = data["choices"][0]
@@ -230,24 +240,27 @@ def configured() -> str | None:
 def resolve(provider: str | None = None, model: str | None = None, client=None):
     """Build the provider to use. `client` is an Anthropic SDK client and implies Anthropic."""
     model = model or os.environ.get(MODEL_ENV) or None
-    if client is not None:
-        return AnthropicProvider(model, client)
-    name = (provider or configured() or "").lower()
+    effort = os.environ.get(EFFORT_ENV, "").strip().lower() or None
+    name = "anthropic" if client is not None else (provider or configured() or "").lower()
     if name == "anthropic":
-        return AnthropicProvider(model)
+        if effort:
+            raise ProviderError(f"{EFFORT_ENV} is only supported for OpenAI-compatible providers")
+        return AnthropicProvider(model, client)
     if name == "gemini":
         key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         if not key:
             raise ProviderError("set GEMINI_API_KEY (a free key from Google AI Studio works)")
-        return OpenAICompatibleProvider(model or GEMINI_DEFAULT_MODEL, GEMINI_BASE_URL, key, name="gemini")
+        return OpenAICompatibleProvider(model or GEMINI_DEFAULT_MODEL, GEMINI_BASE_URL, key, name="gemini",
+                                        reasoning_effort=effort)
     if name == "ollama":
         base = os.environ.get(BASE_URL_ENV) or OLLAMA_BASE_URL
-        return OpenAICompatibleProvider(model or "", base, None, name="ollama")
+        return OpenAICompatibleProvider(model or "", base, None, name="ollama", reasoning_effort=effort)
     if name == "openai":
         base = os.environ.get(BASE_URL_ENV)
         if not base:
             raise ProviderError(f"set {BASE_URL_ENV} to the endpoint's base URL")
-        return OpenAICompatibleProvider(model or "", base, os.environ.get("OPENAI_API_KEY"), name="openai")
+        return OpenAICompatibleProvider(model or "", base, os.environ.get("OPENAI_API_KEY"), name="openai",
+                                        reasoning_effort=effort)
     if not name:
         raise ProviderError("no model provider is configured")
     raise ProviderError(f"unknown provider {name!r} (expected anthropic, gemini, ollama or openai)")

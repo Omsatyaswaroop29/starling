@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import re
 import sys
 import time
 from collections.abc import Callable
@@ -241,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--min-pass", type=float, metavar="RATE",
                     help="exit 1 if the pass rate is below this (0-1)")
     ap.add_argument("--json", type=Path, metavar="PATH",
-                    help="write every case result and the summary as JSON")
+                    help="write every case result and the summary as JSON; give a folder to get one file per run")
     ap.add_argument("--quiet", action="store_true", help="do not list the failing cases")
     args = ap.parse_args(argv)
 
@@ -254,7 +255,7 @@ def main(argv: list[str] | None = None) -> int:
         except providers.ProviderError as e:
             print(f"--parser llm: {e}", file=sys.stderr)
             return 2
-        label, parser = f"{llm.name}: {llm.model}", llm_parser(provider=llm)
+        label, parser = llm.label, llm_parser(provider=llm)
     else:
         label, parser = "rules (deterministic keyword parser)", rules_parser
 
@@ -266,6 +267,9 @@ def main(argv: list[str] | None = None) -> int:
     print(report(label, results, summary, show_failures=not args.quiet))
 
     if args.json:
+        if args.json.is_dir() or str(args.json).endswith(("/", "\\")) or not args.json.suffix:
+            # a folder was given: one file per parser and settings, so runs do not overwrite each other
+            args.json = args.json / (re.sub(r"[^a-z0-9.]+", "-", label.lower()).strip("-") + ".json")
         calls = [c for r in results for c in r.calls]
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps({

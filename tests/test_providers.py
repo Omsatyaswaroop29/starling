@@ -100,6 +100,38 @@ def test_request_is_a_plain_chat_completion_with_function_tools(endpoint):
         ["BLK-1", "BLK-2", "BLK-3", "BLK-4", "COLLAPSE", "CORRIDOR"]
 
 
+def test_reasoning_effort_is_sent_only_when_asked_for(endpoint):
+    ep = endpoint(completion(call(intent.SUBMIT_TOOL, SPEC)), completion(call(intent.SUBMIT_TOOL, SPEC)))
+    intent.parse(COMMAND, provider=ep.provider())
+    assert "reasoning_effort" not in ep.requests[0]["body"]
+    low = ep.provider(reasoning_effort="low")
+    intent.parse(COMMAND, provider=low)
+    assert ep.requests[1]["body"]["reasoning_effort"] == "low"
+    assert low.label == "gemini: test-model, reasoning effort low"
+
+
+def test_reasoning_effort_comes_from_the_environment_and_names_the_result_file(endpoint, monkeypatch, tmp_path,
+                                                                                capsys):
+    ep = endpoint(completion(call(intent.SUBMIT_TOOL, SPEC)))
+    monkeypatch.setenv("STARLING_BASE_URL", ep.base_url)
+    monkeypatch.setenv("STARLING_MODEL", "test-model")
+    monkeypatch.setenv("STARLING_REASONING_EFFORT", "Low")
+    assert providers.resolve().reasoning_effort == "low"
+
+    assert ev.main(["--parser", "llm", "--limit", "1", "--quiet", "--json", str(tmp_path)]) == 0
+    assert "parser: openai: test-model, reasoning effort low, first 1 cases only" in capsys.readouterr().out
+    (written,) = tmp_path.glob("*.json")
+    assert written.name == "openai-test-model-reasoning-effort-low-first-1-cases-only.json"
+    assert ep.requests[0]["body"]["reasoning_effort"] == "low"
+
+
+def test_reasoning_effort_is_refused_for_anthropic_rather_than_silently_ignored(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a-key")
+    monkeypatch.setenv("STARLING_REASONING_EFFORT", "low")
+    with pytest.raises(ProviderError, match="only supported for OpenAI-compatible providers"):
+        providers.resolve()
+
+
 def test_no_key_means_no_authorization_header(endpoint):
     ep = endpoint(completion(call(intent.SUBMIT_TOOL, SPEC)))
     intent.parse(COMMAND, provider=ep.provider(api_key=None, name="ollama"))

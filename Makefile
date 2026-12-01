@@ -38,9 +38,10 @@ eval:
 #   GEMINI_API_KEY                                     Gemini (a free key from Google AI Studio works)
 #   STARLING_PROVIDER=ollama STARLING_MODEL=<model>    a model running on this machine, no key
 # EVAL_PAUSE waits between cases; free tiers are limited per minute, e.g. `make eval-llm EVAL_PAUSE=5`.
+# Results go to evals/results/<provider-model-settings>.json, one file per configuration.
 EVAL_PAUSE ?= 0
 eval-llm:
-	$(PY) -m evals.run_intent_eval --parser llm --pause $(EVAL_PAUSE) --json evals/results/llm.json
+	$(PY) -m evals.run_intent_eval --parser llm --pause $(EVAL_PAUSE) --json evals/results/
 	@echo
 	$(PY) -m starling.llm_log
 

@@ -205,6 +205,9 @@ interface, selected from the environment:
   and a self-hosted model with no key at all. The local model must support tool calling.
 - Rate limits and server errors are retried with backoff, honouring `Retry-After`. For a free tier with a
   per-minute limit, `make eval-llm EVAL_PAUSE=5` waits between cases.
+- `STARLING_REASONING_EFFORT` (for example `low`) is passed to OpenAI-compatible endpoints that accept it.
+  Thinking models can spend seconds reasoning before a tool call; the eval reports latency, so the
+  trade-off can be measured rather than guessed.
 - Small models are the starting point: this is extraction into a closed schema. The eval is how to check
   that choice instead of assuming it.
 
@@ -232,7 +235,7 @@ Both servers are for local use only. See the limitations above.
 
 ## Tests and CI
 
-`make check` runs what CI runs on Python 3.10, 3.12 and 3.13: lint, 163 tests, a benchmark smoke run, the
+`make check` runs what CI runs on Python 3.10, 3.12 and 3.13: lint, 166 tests, a benchmark smoke run, the
 eval gate and the demo.
 
 - The planner, auction, recovery, escalation policy and failure detector are tested directly, including
@@ -270,7 +273,7 @@ web/                 dashboard: an HTTP bridge and one static page
 evals/               golden cases and the eval runner
 bench.py             allocation and recovery benchmarks
 proto/               the gRPC contract
-tests/               163 tests
+tests/               166 tests
 docs/                design notes with references, and the diagram source
 ```
 

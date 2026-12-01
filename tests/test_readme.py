@@ -75,7 +75,7 @@ def test_model_and_log_details_match_the_code():
     assert f"| Claude | `ANTHROPIC_API_KEY` (and `pip install -r requirements-llm.txt`) | " \
            f"`{providers.ANTHROPIC_DEFAULT_MODEL}` |" in README
     assert f"| Gemini | `GEMINI_API_KEY` | `{providers.GEMINI_DEFAULT_MODEL}` |" in README
-    for name in (providers.PROVIDER_ENV, providers.MODEL_ENV, providers.BASE_URL_ENV):
+    for name in (providers.PROVIDER_ENV, providers.MODEL_ENV, providers.BASE_URL_ENV, providers.EFFORT_ENV):
         assert f"`{name}`" in README
     assert f"`{intent.SUBMIT_TOOL}`" in README and f"`{intent.REJECT_TOOL}`" in README
     assert f"`{llm_log.DEFAULT_PATH}`" in README
