@@ -1,5 +1,4 @@
 """Tests for the CBBA allocator and CBBA-based recovery. Pure Python."""
-import pytest
 
 from starling import cbba, planner
 from starling.cbba import REWARD, AuctionTask, Bidder, bridge_graph, cbba_decentralized, ring_graph
@@ -135,7 +134,6 @@ def _oscillating_instance():
     return agents, tasks
 
 
-@pytest.mark.xfail(strict=True, reason="raw marginal bids are not monotone; the auction cycles to max_iters")
 def test_auction_settles_and_assigns_every_task_on_a_non_submodular_instance():
     agents, tasks = _oscillating_instance()
     settled, path = cbba.cbba(agents, tasks, max_iters=200)
@@ -145,7 +143,6 @@ def test_auction_settles_and_assigns_every_task_on_a_non_submodular_instance():
     assert sorted(t for p in path.values() for t in p) == sorted(settled), "each task in exactly one path"
 
 
-@pytest.mark.xfail(strict=True, reason="same defect in the neighbour-gossip variant")
 def test_decentralized_auction_settles_on_the_same_instance():
     agents, tasks = _oscillating_instance()
     graph = ring_graph([a.id for a in agents])

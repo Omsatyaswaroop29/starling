@@ -16,6 +16,21 @@ partial / peer-to-peer comms regime.
 Role assignment is *emergent*: thermal tasks are only biddable by thermal-capable
 units, so the "thermal -> thermal unit" outcome falls out of the auction rather
 than being hardcoded.
+
+Convergence. CBBA's guarantee needs bids that never rise as a bundle grows
+(diminishing marginal gain). A routing score does not have that property: once a
+unit is already going somewhere, the task next door becomes cheaper, so its
+marginal score goes UP. Bidding raw marginals makes two units outbid and release
+each other indefinitely. The fix is bid warping:
+
+  L. Johnson, H.-L. Choi, S. Ponda, J. P. How, "Allowing Non-Submodular Score
+  Functions in Distributed Task Allocation," IEEE CDC, 4702-4708, 2012.
+
+A unit still RANKS tasks by true marginal score, but the bid it announces is
+capped at the bid of the task it added just before. Announced bids are then
+non-increasing along every bundle, which restores convergence. If either
+auction still fails to settle it raises AuctionDidNotConverge; it never returns
+a half-finished assignment.
 """
 from __future__ import annotations
 
@@ -26,7 +41,11 @@ from .domain import Capability
 
 LAMBDA = 0.012     # time-discount on reward (diminishing marginal gain)
 SPEED = 6.0
-EPS = 1e-6
+EPS = 1e-9         # a bid must beat the standing one by more than float noise
+
+
+class AuctionDidNotConverge(RuntimeError):
+    """The auction hit its iteration cap while bids were still changing."""
 REWARD = {Capability.SWEEP: 10.0, Capability.MAP: 12.0, Capability.THERMAL: 20.0}
 
 
@@ -81,6 +100,7 @@ def cbba(agents: list[Bidder], tasks: list[AuctionTask], bundle_limit: int | Non
     z: dict[str, str | None] = {t.id: None for t in tasks}  # winner per task
     bundle: dict[str, list[str]] = {a.id: [] for a in agents}
     path: dict[str, list[str]] = {a.id: [] for a in agents}
+    announced: dict[str, list[float]] = {a.id: [] for a in agents}  # warped bid per bundle slot
     L = bundle_limit or len(tasks)
 
     for _ in range(max_iters):
@@ -89,19 +109,22 @@ def cbba(agents: list[Bidder], tasks: list[AuctionTask], bundle_limit: int | Non
         # ---- phase 1: bundle construction ----
         for a in agents:
             while len(bundle[a.id]) < L:
-                pick = None  # (marginal, task_id, pos)
+                cap = announced[a.id][-1] if announced[a.id] else math.inf
+                pick = None  # (marginal, warped bid, task_id, pos)
                 for t in tasks:
                     if t.id in bundle[a.id] or not _capable(a, t):
                         continue
                     m, pos = _best_insertion(path[a.id], a, t.id, tk)
-                    if m > y[t.id] + EPS and (pick is None or m > pick[0]):
-                        pick = (m, t.id, pos)
+                    bid = min(m, cap)  # bid warping: never announce more than the previous slot
+                    if bid > y[t.id] + EPS and (pick is None or m > pick[0]):
+                        pick = (m, bid, t.id, pos)
                 if pick is None:
                     break
-                m, jid, pos = pick
+                _, bid, jid, pos = pick
                 path[a.id].insert(pos, jid)
                 bundle[a.id].append(jid)
-                y[jid], z[jid] = m, a.id
+                announced[a.id].append(bid)
+                y[jid], z[jid] = bid, a.id
                 changed = True
 
         # ---- phase 2: consensus / conflict resolution (complete graph) ----
@@ -113,6 +136,7 @@ def cbba(agents: list[Bidder], tasks: list[AuctionTask], bundle_limit: int | Non
                 if z[jid] == a.id:          # release my own downstream tasks
                     z[jid], y[jid] = None, 0.0
             bundle[a.id] = bundle[a.id][:rel]
+            announced[a.id] = announced[a.id][:rel]
             path[a.id] = []                 # rebuild path from surviving bundle
             for jid in bundle[a.id]:
                 _, pos = _best_insertion(path[a.id], a, jid, tk)
@@ -120,9 +144,9 @@ def cbba(agents: list[Bidder], tasks: list[AuctionTask], bundle_limit: int | Non
             changed = True
 
         if not changed:
-            break
+            return {t.id: z[t.id] for t in tasks}, path
 
-    return {t.id: z[t.id] for t in tasks}, path
+    raise AuctionDidNotConverge(f"no stable assignment after {max_iters} iterations")
 
 
 def _better(clk_a: int, z_a, y_a: float, clk_b: int, z_b, y_b: float) -> bool:
@@ -176,7 +200,9 @@ def cbba_decentralized(agents: list[Bidder], tasks: list[AuctionTask], graph: di
     clk = {aid: {t.id: 0 for t in tasks} for aid in agent_ids}
     bundle: dict[str, list[str]] = {aid: [] for aid in agent_ids}
     path: dict[str, list[str]] = {aid: [] for aid in agent_ids}
+    announced: dict[str, list[float]] = {aid: [] for aid in agent_ids}
     tick = 0
+    settled = False
 
     for _ in range(max_rounds):
         changed = False
@@ -186,19 +212,22 @@ def cbba_decentralized(agents: list[Bidder], tasks: list[AuctionTask], graph: di
         for aid in agent_ids:
             a = by_id[aid]
             while len(bundle[aid]) < L:
+                cap = announced[aid][-1] if announced[aid] else math.inf
                 pick = None
                 for t in tasks:
                     if t.id in bundle[aid] or not _capable(a, t):
                         continue
                     m, pos = _best_insertion(path[aid], a, t.id, tk)
-                    if m > y[aid][t.id] + EPS and (pick is None or m > pick[0]):
-                        pick = (m, t.id, pos)
+                    bid = min(m, cap)  # bid warping, as in cbba()
+                    if bid > y[aid][t.id] + EPS and (pick is None or m > pick[0]):
+                        pick = (m, bid, t.id, pos)
                 if pick is None:
                     break
-                m, jid, pos = pick
+                _, bid, jid, pos = pick
                 path[aid].insert(pos, jid)
                 bundle[aid].append(jid)
-                y[aid][jid], z[aid][jid], clk[aid][jid] = m, aid, tick
+                announced[aid].append(bid)
+                y[aid][jid], z[aid][jid], clk[aid][jid] = bid, aid, tick
                 changed = True
 
         # ---- phase 2: release downstream tasks if outbid in this agent's own belief ----
@@ -211,6 +240,7 @@ def cbba_decentralized(agents: list[Bidder], tasks: list[AuctionTask], graph: di
                 if z[aid][jid] == aid:
                     z[aid][jid], y[aid][jid], clk[aid][jid] = None, 0.0, tick
             bundle[aid] = bundle[aid][:rel]
+            announced[aid] = announced[aid][:rel]
             path[aid] = []
             for jid in bundle[aid]:
                 _, pos = _best_insertion(path[aid], a, jid, tk)
@@ -230,9 +260,13 @@ def cbba_decentralized(agents: list[Bidder], tasks: list[AuctionTask], graph: di
                         changed = True
 
         if not changed:
+            settled = True
             break
 
-    # converged state should be unanimous; take each task's most-recently-updated belief
+    if not settled:
+        raise AuctionDidNotConverge(f"no stable assignment after {max_rounds} rounds")
+
+    # converged state is unanimous; take each task's most-recently-updated belief
     assignment = {}
     for t in tasks:
         owner, best_clk = None, -1
