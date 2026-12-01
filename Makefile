@@ -1,6 +1,6 @@
 PY ?= python3
 
-.PHONY: proto test lint bench check orchestrator agents dashboard clean
+.PHONY: proto test lint bench eval eval-llm check orchestrator agents dashboard clean
 
 # generate gRPC stubs (mission_pb2.py, mission_pb2_grpc.py) at repo root
 proto:
@@ -16,8 +16,20 @@ lint:
 bench:
 	$(PY) -m bench
 
+# intent -> spec eval on the deterministic rules parser (no key needed).
+# RULES_BASELINE is its measured pass rate; the run fails if a change makes it worse.
+RULES_BASELINE ?= 0.42
+eval:
+	$(PY) -m evals.run_intent_eval --min-pass $(RULES_BASELINE)
+
+# same cases through Claude. Needs ANTHROPIC_API_KEY. Model: STARLING_MODEL (default claude-haiku-5-5).
+eval-llm:
+	$(PY) -m evals.run_intent_eval --parser llm --json evals/results/llm.json
+	@echo
+	$(PY) -m starling.llm_log
+
 # everything CI runs
-check: lint test bench
+check: lint test bench eval
 
 orchestrator:
 	$(PY) -m orchestrator.server
