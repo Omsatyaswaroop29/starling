@@ -1,132 +1,253 @@
 # STARLING
 
-**Natural-language intent → multi-agent mission execution, with autonomous failure recovery and a real escalation boundary.**
+[![ci](https://github.com/Omsatyaswaroop29/starling/actions/workflows/ci.yml/badge.svg)](https://github.com/Omsatyaswaroop29/starling/actions/workflows/ci.yml)
 
-You state the goal. The system decomposes it, assigns the fleet, and owns the problem from there: when a unit drops mid-mission it redistributes the work to the survivors on its own — and when a task genuinely *can't* be recovered, it escalates to a human instead of failing quietly.
+A plain-language command becomes a typed, validated spec. A deterministic auction (CBBA) decides
+which unit does what. When a unit is lost the work is re-auctioned among the survivors, and
+anything no surviving unit can do is handed to a person, with the reason.
 
-> **Scope, stated plainly:** the fleet is **simulated**. The orchestration, heartbeat-based fault detection, dynamic reallocation, and escalation policy are **real** and are the point. This is the intelligence/coordination layer, not a flight stack — there is no PX4/ArduPilot/ROS or physics here, by design.
+**The fleet is simulated.** The planning, recovery and escalation logic is real, tested and benchmarked.
 
----
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.svg">
+  <img src="docs/architecture-light.svg" alt="A command goes to a language model, which writes a typed spec or refuses. The spec is validated, a CBBA auction allocates the work, and simulated units execute it. When heartbeats stop, a failure detector triggers a re-auction. A refused command, a rejected spec, or work no surviving unit can do goes to a person.">
+</picture>
 
-## Why it exists
+## How this maps to a supply chain
 
-A mission command like *"sweep the four blocks, run thermal over the collapse, map the corridor, keep one unit on standby"* is, underneath the drones, a distributed-systems problem: decompose intent, allocate across heterogeneous agents, detect loss, and re-plan under degradation without a human in the loop — until the moment a human *should* be in the loop. STARLING is a clean, testable take on that loop.
+The control loop is the kind a supply-chain agent needs. The nouns differ.
 
-## Architecture
+| In STARLING (simulated fleet) | In a supply chain |
+|---|---|
+| An operator's command in plain language | A planner's instruction in plain language |
+| A typed spec that may only name zones, tasks and units that exist | A structured request that may only name real SKUs, sites and lanes |
+| A unit with capabilities (sweep, map, thermal) | A plant, co-manufacturer, 3PL or carrier with capabilities (a certified line, cold chain) |
+| A task that needs one capability | A production order, transfer or shipment that needs one |
+| The auction: a task goes only to a unit able to do it | Allocation: an order goes only to a site qualified for it |
+| A unit held in reserve | Backup capacity |
+| A unit stops sending heartbeats | A line goes down, or a carrier does not show |
+| Re-auction, keeping work already in progress | Re-plan around the outage without undoing committed work |
+| No capable unit is left, so a person is asked | No qualified site is left, so the planner is asked |
 
+This is an analogy for the control loop, not a supply-chain model. There are no lead times, capacities,
+costs or inventory here.
+
+## Run it in under two minutes
+
+Needs Python 3.10 or newer. No API key, no network after install.
+
+```bash
+git clone https://github.com/Omsatyaswaroop29/starling.git && cd starling
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python -m starling.demo
 ```
-  natural language
-        │
-        ▼
-  intent layer ............ LLM does intent→spec ONLY. Deterministic planner
-        │ spec (JSON)       does allocation, so every assignment is explainable.
-        ▼
-  orchestrator (server) ... single source of truth. Plans, watches heartbeats,
-        │                    reallocates or escalates on loss, streams state.
-        │ gRPC: Register / Heartbeat / StartMission / InjectFault / StreamState
-   ┌────┴────┬────────┬────────┐
-   ▼         ▼        ▼        ▼
- ALPHA     BRAVO    CHARLIE   DELTA  ... independent agent processes. Execute
- (agent)   (agent)  (agent)   (agent)    locally, report telemetry, can die.
-        │ MissionState stream
-        ▼
-  any subscriber (terminal CLI, or the React mission-control UI)
+
+One run shows planning, recovery and the escalation boundary:
+
+```text
+command    "Sweep the four blocks, run thermal over the collapse, map the corridor, keep one on standby."
+parsed by  rules parser  (set ANTHROPIC_API_KEY to use Claude)
+spec       6 tasks, reserve: DELTA  [schema-validated]
+
+plan  (CBBA auction; no unit is named in the planner)
+  ALPHA    T3 sweep@BLK-3  ->  T1 sweep@BLK-1
+  BRAVO    T5 thermal@COLLAPSE  ->  T6 map@CORRIDOR
+  CHARLIE  T4 sweep@BLK-4  ->  T2 sweep@BLK-2
+  DELTA    held in reserve
+
+t+   0.0s  mission start
+t+   6.0s  LOST BRAVO  ->  re-auction over 3 surviving units
+            T5 thermal@COLLAPSE  ->  DELTA  (reserve activated)
+            T6 map@CORRIDOR  ->  DELTA  (reserve activated)
+t+  31.6s  DONE T3 sweep@BLK-3 by ALPHA
+t+  32.0s  DONE T4 sweep@BLK-4 by CHARLIE
+t+  40.0s  LOST DELTA  ->  re-auction over 2 surviving units
+            T5 thermal@COLLAPSE  ->  ESCALATED TO HUMAN: no thermal-capable unit available
+            T6 map@CORRIDOR  ->  CHARLIE
+t+  60.8s  DONE T1 sweep@BLK-1 by ALPHA
+t+  61.2s  DONE T2 sweep@BLK-2 by CHARLIE
+t+ 102.8s  DONE T6 map@CORRIDOR by CHARLIE
+t+ 102.8s  mission ended
+
+result     5/6 tasks done, 1 escalated
+           needs a human decision: T5 thermal@COLLAPSE: no thermal-capable unit available
 ```
 
-**Design position (deliberate):** the language model is confined to `intent → structured spec`. Allocation, recovery, and the recover-vs-escalate decision are deterministic, parameterized, and unit-tested — not left to a model's judgement. The gRPC contract (`proto/mission.proto`) is the integration seam, so this layer ports onto whatever runtime/language sits closer to real airframes.
+Times are simulated seconds; the run itself takes under a second. Try `--no-faults`,
+`--lose CHARLIE@20`, or `--nl "map the corridor"`.
 
-### Research basis
+## What is simulated, and what is not built
 
-Each element is grounded in established work rather than invented ad hoc:
+Read this before the results.
 
-- **Allocation** — a Consensus-Based Bundle Algorithm (CBBA; Choi, Brunet & How, *IEEE T-RO* 2009): capability-gated marginal-score bidding with consensus conflict resolution. Role assignment is *emergent* (thermal tasks are only biddable by thermal units), not hardcoded. The live orchestrator uses the complete-graph, one-hop form (`cbba()`); the timestamped multi-hop form (`cbba_decentralized()`) is implemented and tested over partial/peer-to-peer topologies (ring, bridge) — wiring it across the actual agent processes instead of one orchestrator is the next step.
-- **Problem class** — ST-SR-TA in the Gerkey & Matarić MRTA taxonomy (*IJRR* 2004), with cross-schedule dependencies appearing under failure (Korsah, Stentz & Dias, *IJRR* 2013).
-- **Intent** — propose-then-ground, after SayCan (Ahn et al., 2022): the model proposes, a deterministic feasibility/allocation layer disposes.
-- **Fault detection** — crash failure detector (Chandra & Toueg, 1996) implemented via the φ-accrual adaptive suspicion level (Hayashibara et al., 2004), not a fixed timeout.
-- **Escalation** — a transfer-of-control step under a humans-on-the-loop regime (Scerri, Pynadath & Tambe, 2002; Sheridan, 2011).
+- **The fleet is simulated.** A unit is a point moving on a 2-D map with a battery counter. There is no
+  hardware, sensor or flight stack. In distributed mode each unit is a separate OS process, which makes
+  the failure handling real (you can `kill -9` one), but the work it does is not.
+- **Nothing is deployed.** It has only ever run on one machine. Mission state lives in the orchestrator's
+  memory, and restarting the orchestrator loses it.
+- **Local only, no authentication.** The gRPC orchestrator and the dashboard bind to `127.0.0.1` and have
+  no authentication and no TLS. Anyone who can reach the ports can start missions and mark units lost.
+  Do not pass `--host 0.0.0.0` on a network you do not control.
+- **The model has not been measured yet.** The eval numbers below come from the deterministic rules
+  parser. The Claude path is exercised in tests through the real SDK with the HTTP layer faked; it has
+  not been scored against the live API in this README.
+- **One coordinator.** The auction runs inside the orchestrator, which is a single point of failure. A
+  variant that needs only neighbour-to-neighbour messages is implemented and tested as an algorithm
+  (`cbba_decentralized`), but the agent processes do not run it.
+- **A small, fixed world.** Four units, six zones and three task types are constants in
+  `starling/domain.py`. The benchmark uses random worlds; the live system does not.
+- **Crash failures only.** A unit either heartbeats or it does not. There is no handling of a unit that
+  reports false data, or of a network partition.
+- **Escalation is a rule, not a cost model.** Work is escalated when no surviving unit has the capability,
+  or the fleet falls below a minimum size. The person is told; there is no approval workflow behind it.
+- **The baseline is weak.** "Better than greedy" shows the auction behaves as the theory says. It is not
+  a comparison with a tuned solver.
 
-See `DESIGN.md` for the full element-by-element treatment and references.
+## What is measured
 
-### Measured results (`python -m bench`)
+Every number here is printed by a command you can run. Seeds are fixed.
 
-- CBBA vs nearest-free greedy (500 trials, 5 agents / 10 tasks): **−31.7% makespan, −9.9% total travel**.
-- Mean makespan gap above brute-force optimal (200 trials, small instances): **12.4%** (well inside CBBA's worst-case guarantees).
-- Graceful degradation under simultaneous unit loss: **1 loss → 100% auto-recovered; 2 → 84.5%; 3 → 48.2%**, with the remainder escalated precisely when a capability is exhausted.
+### Allocation and recovery: `python -m bench`
 
-**Failure model:** this is *field-level failover* (a unit is lost → its mission is redistributed or escalated), which is a different problem from the request-level resilience (retries, circuit breakers) you see in typical RPC services. The interesting logic lives in `policy.py` and `reallocator.py`.
+| Measure | Result |
+|---|---|
+| Makespan, CBBA vs. nearest-free greedy (500 random instances, 5 agents, 10 tasks) | 31.7% shorter |
+| Total travel, same instances | 9.9% less |
+| Makespan above brute-force optimal (200 random instances, 3 agents, 4 tasks) | 12.4% on average |
+
+Missions fully recovered without a person, by number of units lost:
+
+| Units lost | Built-in scenario (every ordered loss, exact) | Random worlds (2,000 each; 5 units, 10 tasks) |
+|---|---|---|
+| 1 | 100% (4 of 4) | 97.8% |
+| 2 | 83.3% (10 of 12) | 89.8% |
+| 3 | 50.0% (12 of 24) | 72.2% |
+
+The benchmark audits every outcome. A task escalated although a live unit could do it, or a task not
+queued on exactly one capable unit, fails the run. Across all 6,040 recoveries there are none of either.
+In other words, the losses above are the unavoidable ones: the capability really was gone.
+
+That audit found a real defect while this was being built. Raw CBBA bids are not monotone when travel is
+shared between nearby tasks, so two units could outbid and release each other forever. The fix is bid
+warping (Johnson, Choi, Ponda and How, IEEE CDC 2012); the regression test is a 2-unit, 4-task instance in
+`tests/test_cbba.py`.
+
+### Intent to spec: `make eval`
+
+`evals/intent_cases.jsonl` holds 50 commands with the spec each should produce, or a refusal: canonical
+phrasings, paraphrases, named zones, exclusions ("everything except block 4"), reserve requests, typos and
+another language, requests for things that do not exist, and prompt injection. A case passes only on an
+exact match of the task set and the standby set, or a refusal where one is expected.
+
+| Parser | Pass | Canonical | Paraphrase | Named zones | Exclusions | Should refuse |
+|---|---|---|---|---|---|---|
+| Rules (deterministic keywords) | **21 / 50 (42%)** | 5 / 5 | 7 / 8 | 0 / 9 | 0 / 6 | 6 / 10 |
+| Claude (`make eval-llm`) | not yet run | | | | | |
+
+The rules parser is the floor, and the table shows why a model is needed: it cannot tell "sweep block 2"
+from "sweep the blocks", and it sweeps for "do not sweep". CI fails if it drops below 21.
+
+`make eval-llm` runs the same cases through Claude (it needs `ANTHROPIC_API_KEY` and
+`pip install -r requirements-llm.txt`). In that mode the rules fallback is off, so a failed model call is a
+failed case. It also reports call count, repair turns, failure rate, p50 and p95 latency, tokens and cost.
+
+### Every model call is logged
+
+Each request to the model appends one JSON line to `logs/llm_calls.jsonl`, whether it succeeded or not:
+
+| Field | Meaning |
+|---|---|
+| `ts`, `parse_id`, `attempt` | When, which command, and whether this was the first try or a repair turn |
+| `model`, `stop_reason` | What was called and why it stopped |
+| `outcome` | `ok`, `rejected`, `schema_invalid`, `no_tool_call` or `api_error` |
+| `latency_ms`, `input_tokens`, `output_tokens` | Measured per call |
+| `cost_usd` | From list prices, overridable; unknown is reported as unknown, never as zero |
+| `error`, `command` | The failure detail, and the input that caused it |
+
+`python -m starling.llm_log` prints the summary: calls, outcomes, failure rate, p50 and p95 latency,
+tokens and cost.
+
+## How the model is used
+
+The model does one thing: turn a command into a spec. It never assigns units or plans routes.
+
+- **Strict tools.** Claude is given two tools with `strict: true`: `submit_mission_spec`, whose schema
+  enumerates the zones, task types and units that exist, and `reject_command`. It cannot name something
+  that is not in the world, and it has a structured way to say no.
+- **Validation after the model.** Rules a JSON schema cannot express (no duplicate tasks, not every unit
+  on standby) are checked by the same validator every other source of a spec goes through.
+- **One repair turn.** A spec that breaks such a rule is sent back once with the exact problems.
+- **No silent fallback.** If the call fails, the failure is logged, returned to the caller and shown to
+  the operator, and the rules parser takes over. If the model refuses, that is final.
+- **Model choice.** The default is `claude-haiku-5-5`: extraction into a closed schema is small-model
+  work. Set `STARLING_MODEL` to change it. The eval is how to check a change.
+
+## Distributed mode and the dashboard
+
+The same planner runs behind a gRPC orchestrator, with each unit as its own process.
+
+```bash
+pip install -r requirements.txt && make proto
+make orchestrator        # terminal 1
+make agents              # terminal 2: four unit processes in the background
+make dashboard           # terminal 3, then open http://127.0.0.1:8765
+```
+
+Start a mission from the page, or with `python -m cli.run_mission --nl "sweep the blocks"`. To lose a unit
+for real, kill its process (`kill -9`). The orchestrator's φ-accrual failure detector notices the missing
+heartbeats and recovers; nothing tells it the unit is gone. `make stop-agents` cleans up.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/dashboard-dark.png">
+  <img src="docs/dashboard-light.png" alt="The dashboard after two units were lost: the fleet map, a highlighted panel listing the thermal task that needs a person and why, the units and tasks tables, and the event log.">
+</picture>
+
+Both servers are for local use only. See the limitations above.
+
+## Tests and CI
+
+`make check` runs what CI runs on Python 3.10, 3.12 and 3.13: lint, 137 tests, a benchmark smoke run, the
+eval gate and the demo.
+
+- The planner, auction, recovery, escalation policy and failure detector are tested directly, including
+  a property check over 600 random two-loss recoveries.
+- The spec validator is tested on every rejection reason.
+- The model path runs through the real Anthropic SDK with only the HTTP transport replaced: a valid
+  tool call, a refusal, a repaired spec, an API error and a text-only reply.
+- Five tests run the orchestrator and four agents over real gRPC, and twelve run the dashboard over real
+  HTTP.
+- The eval harness is itself tested: gold specs validate, a perfect parser scores 100%, and a crashing
+  one fails every case.
+- This README is tested. `tests/test_readme.py` re-derives the demo output, the benchmark and eval
+  figures and the test count from the code, so a stale number fails the build.
 
 ## Layout
 
-```
-proto/mission.proto         gRPC service + messages
-starling/domain.py          pure model: drones, tasks, zones, capabilities
-starling/planner.py         spec -> tasks; baseline capability-aware allocation
-starling/cbba.py            decentralized auction allocation + re-auction recovery (CBBA)
-starling/policy.py          escalation policy: recover vs. escalate (the governance brain)
-starling/reallocator.py     on unit loss: redistribute or escalate (baseline)
-starling/world.py           deterministic execution sim (movement + progress)
-starling/intent.py          NL -> spec (LLM optional; deterministic fallback)
-starling/metrics.py         makespan / total-travel / optimality-gap metrics
-starling/phi_accrual.py     adaptive failure detector (Hayashibara et al.)
-bench.py                    CBBA vs greedy, optimality gap, recovery Monte Carlo
-orchestrator/server.py      gRPC server + phi-accrual health-watch loop
-agent/drone_agent.py        one process per unit; killable to simulate loss
-cli/run_mission.py          start a mission + live terminal view
-web/server.py               gRPC-to-browser bridge + live dashboard (localhost:8765)
-tests/test_core.py          unit tests for the orchestration logic
-tests/test_phi_accrual.py   unit tests for the failure detector
-```
-
-## Quickstart
-
-```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-make proto          # generate mission_pb2.py / mission_pb2_grpc.py
-make test           # 22/22 — planner, CBBA, reallocation, policy, world, intent, phi-accrual
-python -m bench     # CBBA vs greedy, optimality gap, recovery curve
+```text
+starling/            the core, with no network code
+  spec.py            typed mission spec and validation
+  intent.py          command -> spec: Claude with strict tools, and the rules parser
+  llm_log.py         JSONL log of every model call
+  planner.py         spec -> tasks -> allocation; recovery after a loss
+  cbba.py            the CBBA auction, and the neighbour-gossip variant
+  policy.py          when to stop and ask a person
+  phi_accrual.py     heartbeat failure detector
+  world.py           the simulation step
+  demo.py            the quickstart
+orchestrator/        gRPC server: plans, watches heartbeats, recovers, streams state
+agent/               one simulated unit per process
+cli/                 start a mission from the terminal
+web/                 dashboard: an HTTP bridge and one static page
+evals/               golden cases and the eval runner
+bench.py             allocation and recovery benchmarks
+proto/               the gRPC contract
+tests/               137 tests
+docs/                design notes with references, and the diagram source
 ```
 
-Run the distributed system across processes:
+The reasoning behind each piece, with references, is in [docs/DESIGN.md](docs/DESIGN.md).
 
-```bash
-# terminal 1
-make orchestrator
+## License
 
-# terminal 2  (launch the four units)
-make agents
-
-# terminal 3  (state the mission, watch it run)
-python -m cli.run_mission
-
-# terminal 4, optional - live browser view at http://localhost:8765
-make dashboard
-```
-
-The dashboard renders the live fleet map and flight-recorder log, and lets you start a
-mission or kill a unit from the browser instead of the CLI.
-
-See the recovery and escalation paths:
-
-```bash
-# promote the reserve: kill the thermal unit, watch DELTA take over
-python -m cli.run_mission --fault BRAVO
-
-# force an escalation: with BRAVO already down, taking DELTA too leaves
-# no thermal-capable unit -> the task escalates instead of failing silently
-```
-
-You can also just `Ctrl-C` an agent process, or let its battery reach zero — the orchestrator notices the missing heartbeat within ~2.5s and recovers.
-
-Natural-language intent: the CLI uses a deterministic keyword parser by default; set `ANTHROPIC_API_KEY` and uncomment `anthropic` in `requirements.txt` to route `--nl` through a model (intent → spec only).
-
-## What's tested
-
-`make test` covers the parts that matter and runs with zero transport dependencies:
-allocation correctness and conflict-freedom, **emergent role assignment** (the auction puts thermal work only on thermal-capable units), load spreading, reserve promotion on loss, **re-auction recovery** with escalation when a capability is exhausted, policy ranking, and a full mission run to completion. 22 tests across `tests/test_core.py` (8), `tests/test_cbba.py` (10) and `tests/test_phi_accrual.py` (4).
-
-`make bench` reproduces the measured results above.
-
-## The visual front-end
-
-A React mission-control UI renders the live `StreamState` feed — the map, fleet roster, and flight-recorder log. It runs against this backend, or standalone with an in-browser sim for quick demos.
+MIT

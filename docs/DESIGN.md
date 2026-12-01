@@ -24,7 +24,7 @@ The natural-language command is turned into a structured mission spec by a langu
 
 This is the SayCan principle [3]: the LLM supplies high-level semantic knowledge ("what should happen"), while a separate grounding layer decides "what is feasible and who does it." In SayCan the grounding is a learned affordance value function; here it is the deterministic planner of §3. The same propose-then-ground split underlies the grounded-planning line that follows SayCan (ProgPrompt [4], LLM-Planner [5]). Keeping the model on the intent side buys two things the airframe domain demands: every assignment is explainable and reproducible, and a malformed/hallucinated plan can't reach the fleet because the planner only accepts a typed spec.
 
-Implementation: `starling/intent.py` emits a strict JSON spec and falls back to a deterministic keyword parser when no model/key is present, so the system is never blocked on an external call.
+Implementation: `starling/intent.py` calls the model with two strict tools. `submit_mission_spec` has a schema that enumerates the zones, task types and units that exist, so a tool call cannot name anything else; `reject_command` gives the model a structured way to decline. The result then passes through the same typed validator as every other source of a spec (`starling/spec.py`), which enforces what a schema cannot (no duplicate tasks, not every unit on standby). A spec that fails there is sent back once with the exact problems. Every call is logged with latency, tokens, cost and outcome (`starling/llm_log.py`), and a failed call is surfaced to the operator before the deterministic keyword parser takes over; nothing falls back silently. The step is scored by an eval harness over 50 golden commands (`evals/`).
 
 *Side-project version:* prompt the model to output drone commands directly. *Grounded version:* model→intent, deterministic layer→feasibility and allocation.
 
@@ -32,7 +32,7 @@ Implementation: `starling/intent.py` emits a strict JSON spec and falls back to 
 
 ## 3. Allocation — decentralized auctions (CBBA)
 
-This is the element that most distinguishes a research prototype from a demo, and it is where the original `thermal → BRAVO` hardcoding is removed entirely.
+This is the element that most distinguishes a research prototype from a demo, and it is why no unit is named anywhere in the allocation code (a test enforces that).
 
 STARLING allocates with a **Consensus-Based Bundle Algorithm** (CBBA) [6], the standard decentralized market-based method for multi-UAV task allocation. Each unit builds a *bundle* by bidding the **marginal** score of inserting a task at the best position in its current route; the score is a time-discounted reward, which gives the diminishing-marginal-gain property CBBA needs for its guarantees. A consensus pass resolves conflicts — the highest bid per task wins, and any unit outbid on a bundle task releases that task and everything added after it. CBBA is *proven* to converge to a conflict-free assignment with bounded worst-case performance, and is robust to communication-topology variation [6]; its lineage is the auction-for-coordination line beginning with Gerkey & Matarić's "Sold!" [7] and the market-based survey of Dias et al. [8].
 
@@ -40,7 +40,9 @@ Two properties matter here. First, **roles are emergent**: thermal tasks are onl
 
 Implementation: `starling/cbba.py` (`cbba` for the complete-graph case, `cbba_decentralized` + `ring_graph`/`bridge_graph` for the partial-graph case). Recovery reuses the same mechanism — a re-auction over the survivors (§5), and the decentralized re-auction is tested explicitly (reserve promotion over a ring once the only other thermal-capable unit is lost).
 
-**What this is, and isn't, yet:** the *algorithm* now genuinely doesn't require a complete graph — that's the M6 gap this section is about. The *live deployment* still computes the auction in the orchestrator process rather than as separate per-agent gRPC peers passing messages over a real partial network; wiring `cbba_decentralized` into actual agent-to-agent RPCs is the remaining step from "algorithm proven decentralized" to "deployment is decentralized," and is honestly out of scope here (see Roadmap, M6.1).
+**Convergence, and a defect the benchmark found.** CBBA's guarantee assumes diminishing marginal gain: a task must not become more valuable to a unit as its bundle grows. A routing score violates that, because once a unit is already headed somewhere, the task next door gets cheaper and its marginal score rises. With raw marginal bids, two units can outbid and release each other indefinitely; the original implementation then exited at its iteration cap with tasks unassigned, which recovery reported as "no capable unit". The recovery benchmark's audit caught it (22 wrong escalations in 6,000 random recoveries). The fix is bid warping [14]: a unit still ranks tasks by true marginal score, but the bid it announces is capped at the bid of the task it added just before, so announced bids are non-increasing along every bundle. Both `cbba()` and `cbba_decentralized()` now do this, and raise rather than return a half-finished assignment if they fail to settle. Separately, a time-discounted bid decays towards zero on a very long route, so a task can go unbid for being low-value; the planner places any such task with whichever capable unit can fit it in soonest, so a task is left without an owner only when no bidding unit has the capability.
+
+**What this is, and isn't, yet:** the *algorithm* now genuinely doesn't require a complete graph — that's the M6 gap this section is about. The *live deployment* still computes the auction in the orchestrator process rather than as separate per-agent gRPC peers passing messages over a real partial network; wiring `cbba_decentralized` into actual agent-to-agent RPCs is the remaining step from "the algorithm converges over a partial graph in tests" to "the deployment is decentralized," and is out of scope here (see Roadmap, M6.1).
 
 **Measured (`python -m bench`):**
 
@@ -50,9 +52,9 @@ Implementation: `starling/cbba.py` (`cbba` for the complete-graph case, `cbba_de
 | Mean total travel | 357.2 s | 396.6 s | **−9.9%** |
 | Makespan gap vs brute-force optimal (3/4, 200 trials) | — | — | **12.4%** above optimal |
 
-The greedy baseline is nearest-free assignment, a reasonable and common comparator. The 12.4% mean gap is comfortably inside CBBA's worst-case guarantee, confirming the implementation behaves as the theory predicts.
+The greedy baseline is nearest-free assignment, a reasonable and common comparator. The 12.4% figure is a sanity check on instances small enough to brute-force (3 agents, 4 tasks). It is a makespan gap, which is not the objective CBBA's bound is stated for, so it does not verify that bound.
 
-*Side-project version:* hardcoded role rules. *Grounded version:* a provably conflict-free decentralized auction with emergent roles and measured optimality.
+*Side-project version:* hardcoded role rules. *Grounded version:* an auction with emergent roles, a published convergence fix, an audit that found no conflicting or dropped assignment in thousands of runs, and a measured gap.
 
 ---
 
@@ -66,17 +68,17 @@ Each unit runs a local execution loop (movement toward its task, work accrual, b
 
 **Detection.** A lost unit is detected by the **φ-accrual failure detector** [10] (`starling/phi_accrual.py`): each unit's own heartbeat inter-arrival history is fit to a distribution, and silence is scored as a continuous suspicion level φ(t) rather than a binary timeout. In the language of Chandra & Toueg's failure-detector theory [9], this still trades completeness against accuracy, but the tradeoff is now adaptive per unit instead of one global magic constant — a chronically jittery unit needs more sustained silence to trip the same φ threshold than a metronomic one does (the detector used in Cassandra and Akka).
 
-**Recovery.** When a unit is lost, its incomplete work is **re-auctioned over the survivors** using the same CBBA mechanism (§3). Recovery is therefore not a special-cased branch but the allocation algorithm run again on a smaller fleet — which is why it inherits conflict-freedom and emergent-role behavior for free. A reserve unit held out of the initial auction is simply a non-bidder that the re-auction can draw in, so "promote the reserve" also emerges rather than being scripted.
+**Recovery.** When a unit is lost, its incomplete work is **re-auctioned over the survivors** using the same CBBA mechanism (§3). Recovery is therefore not a special-cased branch but the allocation algorithm run again on a smaller fleet — which is why it inherits conflict-freedom and emergent-role behavior for free. A reserve unit held out of the initial auction is simply a non-bidder that the re-auction can draw in, so "promote the reserve" also emerges rather than being scripted. Two details matter in practice. A survivor keeps the task it has already started, with its progress, and only the remaining work is re-auctioned around it. And the reserve is health-watched like every other unit, so a reserve that has died silently is never handed work.
 
-**Measured graceful degradation (single/multi-unit loss, 2000 trials each):**
+**Measured (`python -m bench`): missions fully recovered without a person**
 
-| Simultaneous losses | Auto-recovered | Escalated |
+| Units lost | Built-in scenario (every ordered loss, exact) | Random worlds (2,000 each; 5 units, 10 tasks) |
 |---|---|---|
-| 1 | 100.0% | 0.0% |
-| 2 | 84.5% | 15.4% |
-| 3 | 48.2% | 51.8% |
+| 1 | 100% (4 of 4) | 97.8% |
+| 2 | 83.3% (10 of 12) | 89.8% |
+| 3 | 50.0% (12 of 24) | 72.2% |
 
-The system recovers fully from any single fault and degrades gracefully thereafter, escalating *precisely* when a required capability has been exhausted across the surviving fleet — not arbitrarily.
+The built-in scenario has four units, so the cases can be enumerated and the figures are exact. Every outcome is audited: a task escalated although a live unit could do it, or a task not queued on exactly one capable unit, fails the run. There are none, so the missions that were not recovered are exactly those where a required capability was gone from the surviving fleet.
 
 ---
 
@@ -92,7 +94,7 @@ STARLING runs **humans-on-the-loop**: autonomous by default, with a supervisor i
 
 ## 7. Evaluation methodology
 
-A research prototype is judged by how it is measured, not only by what it does. STARLING ships a metrics module (`starling/metrics.py`) and a benchmark (`bench.py`) reporting the field-standard quantities: **makespan** (mission duration), **total travel** (energy proxy), **optimality gap** versus brute-force optimal on tractable instances, and a **failure-recovery curve** versus number of simultaneous losses. All numbers in this document are reproducible with `python -m bench`. The unit suite (14 tests) separately asserts the qualitative invariants: conflict-freedom, emergent role assignment, reserve promotion, and capability-exhaustion escalation.
+A research prototype is judged by how it is measured, not only by what it does. STARLING ships a metrics module (`starling/metrics.py`) and a benchmark (`bench.py`) reporting the field-standard quantities: **makespan** (mission duration), **total travel** (energy proxy), **optimality gap** versus brute-force optimal on tractable instances, and a **failure-recovery curve** versus number of simultaneous losses. All numbers in this document are reproducible with `python -m bench`. The test suite separately asserts the qualitative invariants: conflict-freedom, convergence on a non-submodular instance, emergent role assignment, reserve promotion, and capability-exhaustion escalation. The intent step has its own evaluation (`make eval`): 50 golden commands scored by exact match, with the deterministic parser as the measured floor.
 
 ---
 
@@ -116,36 +118,38 @@ A research prototype is judged by how it is measured, not only by what it does. 
  (agent)    (agent)    (agent)    (agent)   (humans-on-the-loop)
         │ MissionState stream
         ▼
-  mission-control UI / terminal CLI
+  dashboard / terminal CLI
 ```
 
 ---
 
 ## 9. Roadmap
 
-| # | Milestone | Status | Research anchor | Effort |
-|---|---|---|---|---|
-| M0 | Mission-control UI (live story) | **done** | — | — |
-| M1 | Real gRPC backend (orchestrator + agents) | **done** | Chandra–Toueg [9] | — |
-| M2 | Heartbeat detection + recovery | **done** | [9] | — |
-| M3 | CBBA allocation + re-auction recovery | **done** | Choi et al. [6] | — |
-| M4 | Benchmark + metrics + 14 tests | **done** | Gerkey [1], CBBA [6] | — |
-| M5 | φ-accrual failure detector (adaptive timeout) | **done** | Hayashibara et al. [10] | — |
-| M6 | Decentralized multi-hop consensus algorithm (partial-graph CBBA) | **done** | Choi et al. [6] | — |
-| M6.1 | Wire M6 into real agent-to-agent gRPC (deployment, not just algorithm) | next | Choi et al. [6] | ~1.5 d |
-| M7 | Spec-validation + autonomy policy config surface | next | Scerri–Tambe [11], Sheridan [12] | ~0.5 d |
-| M8 | UI ↔ backend wiring (stream the real fleet) + deploy | next | — | ~1 d |
-| M9 | Evaluation write-up + 30-sec clip + live link | next | §7 | ~0.5 d |
+| # | Milestone | Status | Research anchor |
+|---|---|---|---|
+| M1 | gRPC backend (orchestrator + agent processes) | done | Chandra–Toueg [9] |
+| M2 | Heartbeat detection + recovery | done | [9] |
+| M3 | CBBA allocation + re-auction recovery, as the live allocator | done | Choi et al. [6] |
+| M4 | Benchmark with an outcome audit, metrics, tests | done | Gerkey [1], CBBA [6] |
+| M5 | φ-accrual failure detector (adaptive timeout) | done | Hayashibara et al. [10] |
+| M6 | Multi-hop consensus algorithm (partial-graph CBBA) | done as an algorithm | Choi et al. [6] |
+| M7 | Typed spec validation; strict tool use for intent | done | SayCan [3] |
+| M8 | Convergence under a non-submodular score (bid warping) | done | Johnson et al. [14] |
+| M9 | Eval harness for intent; per-call logging of latency, tokens, cost | done | §7 |
+| M10 | Dashboard streaming the real orchestrator state | done, local only | n/a |
+| M6.1 | Run M6 across the agent processes over gRPC | not started | Choi et al. [6] |
+| M11 | Escalation as a cost model rather than a rule | not started | Scerri–Tambe [11] |
+| M12 | Task time windows and capacities | not started | Choi et al. [6] |
 
-**M6 (done) / M6.1 (next):** `cbba_decentralized()` proves the algorithm converges over a partial communication graph (ring, bridge topologies tested) with no central coordinator computing the consensus — the decentralized-coordination regime, same problem as V2V fleet coordination. What's left for M6.1 is purely deployment: today the orchestrator process still calls this function with full local visibility into every agent's state; making it real means each agent process runs its own slice of the algorithm and exchanges bid messages over gRPC with only its actual neighbors, which is a transport/wiring change, not an algorithm change.
+**M6 (done as an algorithm) / M6.1 (not started):** `cbba_decentralized()` proves the algorithm converges over a partial communication graph (ring, bridge topologies tested) with no central coordinator computing the consensus — the decentralized-coordination regime, same problem as V2V fleet coordination. What's left for M6.1 is purely deployment: today the orchestrator process still calls this function with full local visibility into every agent's state; making it real means each agent process runs its own slice of the algorithm and exchanges bid messages over gRPC with only its actual neighbors, which is a transport/wiring change, not an algorithm change.
 
-Beyond M9, a credible path to physical grounding is to keep this exact coordination layer and swap the `world` sim for a real flight stack behind the gRPC seam (e.g., a ROS 2 / PX4-SITL bridge) — explicitly out of scope here, but the seam is why it's feasible.
+Beyond this roadmap, a credible path to physical grounding is to keep this exact coordination layer and swap the `world` sim for a real flight stack behind the gRPC seam (e.g., a ROS 2 / PX4-SITL bridge) — explicitly out of scope here, but the seam is why it's feasible.
 
 ---
 
 ## 10. Honest limitations
 
-The fleet is simulated; there is no perception, localization, aerodynamics, or safety certification. CBBA's optimality guarantees assume diminishing-marginal-gain scores and a connected comms graph; the current consensus assumes a complete graph (M6 relaxes this). The failure model is fail-stop (crash), not Byzantine. None of these are hidden — they are the boundary between a coordination-layer prototype and a fielded system, and they define the roadmap.
+The fleet is simulated; there is no perception, localization, aerodynamics, or safety certification. Nothing here has been deployed: it runs on one machine, mission state lives in the orchestrator's memory, and the gRPC and HTTP servers are unauthenticated and bind to localhost. The live system runs the auction in a single orchestrator; the partial-graph variant is tested as an algorithm but not run across the agent processes. CBBA's performance bound assumes diminishing marginal gain, which a routing score does not have; bid warping restores convergence, and the bound then holds with respect to the warped scores rather than the true ones [14]. The optimality gap is measured only on instances small enough to brute-force. The greedy baseline is a common comparator, not a strong one. The failure model is fail-stop (crash), not Byzantine. Escalation is a capability and headcount rule, a simpler instrument than the transfer-of-control cost model in [11]. The model path is tested through the real SDK with a faked transport; the README says whether it has yet been scored against the live API. None of these are hidden. They are the boundary between a coordination-layer prototype and a fielded system.
 
 ---
 
@@ -176,3 +180,5 @@ The fleet is simulated; there is no perception, localization, aerodynamics, or s
 [12] T. B. Sheridan. "Adaptive automation, level of automation, allocation authority, supervisory control, and adaptive control: Distinctions and modes of adaptation." *IEEE Trans. on Systems, Man, and Cybernetics – Part A*, 41(4):662–667, 2011.
 
 [13] M. B. Dias et al. "Sliding autonomy for peer-to-peer human-robot teams." *Int. Conf. on Intelligent Autonomous Systems*, 332–341, 2008.
+
+[14] L. Johnson, H.-L. Choi, S. Ponda, and J. P. How. "Allowing non-submodular score functions in distributed task allocation." *IEEE Conf. on Decision and Control (CDC)*, 4702–4708, 2012.
