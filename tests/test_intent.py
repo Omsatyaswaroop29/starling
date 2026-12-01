@@ -174,3 +174,13 @@ def test_parse_llm_raises_llm_failure_directly():
     with pytest.raises(LLMFailure) as exc:
         intent.parse_llm(DEFAULT_COMMAND, client=client)
     assert exc.value.kind == "no_tool_call"
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\n\t"])
+def test_blank_command_is_refused_before_any_model_call(blank):
+    client, requests = _client()
+    with pytest.raises(IntentError, match="empty command"):
+        intent.parse(blank, client=client)
+    with pytest.raises(IntentError, match="empty command"):
+        intent.parse_rules(blank)
+    assert requests == []

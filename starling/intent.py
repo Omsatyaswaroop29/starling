@@ -9,8 +9,9 @@ Two parsers produce the same typed spec:
                baseline the eval harness measures, and what the system falls
                back to when the model call fails.
 
-Every model failure is recorded and surfaced on the result; nothing falls back
-silently. A command neither parser can turn into a mission raises IntentError,
+Every model call is appended to a JSONL log (see llm_log.py) with its latency,
+token counts, cost and outcome, and every failure is surfaced on the result;
+nothing falls back silently. A command neither parser can turn into a mission raises IntentError,
 so the caller asks the operator instead of guessing.
 """
 from __future__ import annotations
@@ -19,8 +20,10 @@ import logging
 import os
 import re
 import time
+import uuid
 from dataclasses import dataclass, field
 
+from . import llm_log
 from .domain import ZONES
 from .spec import DEFAULT_CONTEXT, MissionSpec, SpecError, tool_input_schema, validate_spec
 
@@ -131,9 +134,15 @@ class IntentResult:
 
 
 # ----------------------------- deterministic parser -----------------------------
+def _require_text(command: str) -> None:
+    if not command or not command.strip():
+        raise IntentError("empty command")
+
+
 def parse_rules(command: str) -> MissionSpec:
     """Keyword parser. Deliberately simple: it recognises the task families and
     a reserve request, and refuses anything else rather than inventing a mission."""
+    _require_text(command)
     c = command.lower()
     tasks: list[dict] = []
     if re.search(r"sweep|block|search", c):
@@ -167,10 +176,16 @@ def parse_llm(command: str, client=None, model: str | None = None,
 
     If the submitted spec breaks a rule the schema cannot express, the model is
     told exactly what was wrong and gets `max_repairs` further attempts."""
+    _require_text(command)
     model = model or os.environ.get(MODEL_ENV) or DEFAULT_MODEL
     client = client or _default_client()
     messages: list[dict] = [{"role": "user", "content": command}]
     calls: list[LLMCall] = []
+    parse_id = uuid.uuid4().hex[:12]
+
+    def note(call: LLMCall) -> None:
+        calls.append(call)
+        llm_log.record(call, command, parse_id)  # every call is logged, whatever its outcome
 
     for attempt in range(1 + max_repairs):
         started = time.perf_counter()
@@ -182,7 +197,7 @@ def parse_llm(command: str, client=None, model: str | None = None,
         except Exception as e:  # network, auth, rate limit, bad request: all are a failed call
             ms = (time.perf_counter() - started) * 1000
             detail = f"{type(e).__name__}: {e}"
-            calls.append(LLMCall(model, attempt, "api_error", ms, error=detail))
+            note(LLMCall(model, attempt, "api_error", ms, error=detail))
             raise LLMFailure("api_error", detail, tuple(calls)) from e
         ms = (time.perf_counter() - started) * 1000
         usage = getattr(resp, "usage", None)
@@ -195,19 +210,19 @@ def parse_llm(command: str, client=None, model: str | None = None,
         known = [b for b in tool_uses if b.name in (SUBMIT_TOOL, REJECT_TOOL)]
         if not known:
             detail = f"the model did not call a tool (stop_reason={seen['stop_reason']})"
-            calls.append(LLMCall(model, attempt, "no_tool_call", ms, error=detail, **seen))
+            note(LLMCall(model, attempt, "no_tool_call", ms, error=detail, **seen))
             raise LLMFailure("no_tool_call", detail, tuple(calls))
 
         call = known[0]
         if call.name == REJECT_TOOL:
             reason = str((call.input or {}).get("reason", "")).strip() or "no reason given"
-            calls.append(LLMCall(model, attempt, "rejected", ms, **seen))
+            note(LLMCall(model, attempt, "rejected", ms, **seen))
             raise IntentError(f"command rejected: {reason}", tuple(calls))
 
         try:
             spec = validate_spec(call.input)
         except SpecError as e:
-            calls.append(LLMCall(model, attempt, "schema_invalid", ms, error=str(e), **seen))
+            note(LLMCall(model, attempt, "schema_invalid", ms, error=str(e), **seen))
             if attempt == max_repairs:
                 raise LLMFailure("schema_invalid", str(e), tuple(calls)) from e
             feedback = ("The spec was not accepted: " + "; ".join(e.problems)
@@ -220,7 +235,7 @@ def parse_llm(command: str, client=None, model: str | None = None,
             ]})
             continue
 
-        calls.append(LLMCall(model, attempt, "ok", ms, **seen))
+        note(LLMCall(model, attempt, "ok", ms, **seen))
         return spec, tuple(calls)
 
     raise AssertionError("unreachable")  # pragma: no cover
