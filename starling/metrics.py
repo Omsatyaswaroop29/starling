@@ -9,24 +9,13 @@ from __future__ import annotations
 import math
 from itertools import permutations
 
-from .domain import ZONES
 
-
-def _route_time(start, ordered_zone_centers, speed=6.0) -> float:
+def route_time(start, ordered_zone_centers, speed=6.0) -> float:
     t, (x, y) = 0.0, start
     for (cx, cy) in ordered_zone_centers:
         t += math.hypot(cx - x, cy - y) / speed
         x, y = cx, cy
     return t
-
-
-def route_costs(drones_by_id: dict, paths: dict[str, list[str]], tasks_by_id) -> dict[str, float]:
-    out = {}
-    for aid, p in paths.items():
-        d = drones_by_id[aid]
-        centers = [(ZONES[tasks_by_id[tid].zone].cx, ZONES[tasks_by_id[tid].zone].cy) for tid in p]
-        out[aid] = _route_time((d.x, d.y), centers)
-    return out
 
 
 def makespan(costs: dict[str, float]) -> float:
@@ -52,7 +41,7 @@ def brute_force_min_makespan(agents, tasks) -> float:
                 order_best = math.inf
                 for perm in permutations(p):
                     centers = [(t.cx, t.cy) for t in perm]
-                    order_best = min(order_best, _route_time((a.x, a.y), centers))
+                    order_best = min(order_best, route_time((a.x, a.y), centers))
                 span = max(span, order_best if p else 0.0)
             best = min(best, span)
             return

@@ -1,5 +1,7 @@
 """Tests for the CBBA allocator and CBBA-based recovery. Pure Python."""
+import random
 
+import bench
 from starling import cbba, planner
 from starling.cbba import REWARD, AuctionTask, Bidder, bridge_graph, cbba_decentralized, ring_graph
 from starling.domain import Capability, DroneState, TaskStatus, default_fleet
@@ -151,3 +153,18 @@ def test_decentralized_auction_settles_on_the_same_instance():
     assert settled == one_more
     assert all(winner is not None for winner in settled.values())
     assert sorted(t for p in path.values() for t in p) == sorted(settled)
+
+
+def test_recovery_never_escalates_a_task_a_live_unit_could_do():
+    # property check over random worlds: plan, lose two units, audit the outcome
+    rng = random.Random(5)
+    wrong = bad = 0
+    for _ in range(600):
+        zones, fleet, spec = bench.rand_world(5, 10, rng)
+        tasks = planner.plan(spec, fleet, zones)
+        for lost in rng.sample([d.id for d in fleet], 2):
+            planner.reallocate(fleet, tasks, lost, zones=zones)
+        _, w, b = bench._audit(fleet, tasks)
+        wrong += w
+        bad += b
+    assert (wrong, bad) == (0, 0), "escalation is only for work no surviving unit is capable of"
