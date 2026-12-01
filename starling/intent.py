@@ -31,7 +31,7 @@ log = logging.getLogger("starling.intent")
 
 MODEL_ENV = "STARLING_MODEL"
 DEFAULT_MODEL = "claude-haiku-5-5"  # extraction into a closed schema: the small, fast tier is the right fit
-MAX_TOKENS = 1024
+MAX_TOKENS = 2048  # the spec is tiny, but current models think before answering and that counts here
 DEFAULT_RESERVE = "DELTA"  # convention for "keep one in reserve" when no unit is named
 
 SUBMIT_TOOL = "submit_mission_spec"

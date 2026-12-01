@@ -113,6 +113,13 @@ def test_llm_mode_refuses_to_run_without_a_key(monkeypatch, capsys):
     assert "ANTHROPIC_API_KEY" in capsys.readouterr().err
 
 
+def test_llm_mode_refuses_to_run_without_the_sdk(monkeypatch, capsys):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setattr(ev, "sdk_available", lambda: False)
+    assert ev.main(["--parser", "llm"]) == 2
+    assert "requirements-llm.txt" in capsys.readouterr().err
+
+
 # model mode, end to end through the real SDK with a scripted transport
 anthropic = pytest.importorskip("anthropic")
 httpx = pytest.importorskip("httpx2")

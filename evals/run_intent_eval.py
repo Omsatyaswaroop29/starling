@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import importlib.util
 import json
 import os
 import sys
@@ -162,6 +163,10 @@ def run(parser: Parser, cases: list[dict] | None = None) -> tuple[list[CaseResul
 
 
 # ----------------------------------- parsers -----------------------------------
+def sdk_available() -> bool:
+    return importlib.util.find_spec("anthropic") is not None
+
+
 def rules_parser(command: str) -> tuple[MissionSpec, tuple[LLMCall, ...]]:
     return intent.parse_rules(command), ()
 
@@ -230,6 +235,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.parser == "llm":
         if not os.environ.get("ANTHROPIC_API_KEY"):
             print("--parser llm needs ANTHROPIC_API_KEY in the environment", file=sys.stderr)
+            return 2
+        if not sdk_available():
+            print("--parser llm needs the Anthropic SDK: pip install -r requirements-llm.txt", file=sys.stderr)
             return 2
         model = args.model or os.environ.get(intent.MODEL_ENV) or intent.DEFAULT_MODEL
         label, parser = f"llm ({model})", llm_parser(model)
