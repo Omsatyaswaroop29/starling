@@ -174,13 +174,19 @@ def _rate_limited(r: CaseResult) -> bool:
     return r.outcome == "error" and ("HTTP 429" in r.got or "RateLimit" in r.got)
 
 
+def _network_failure(r: CaseResult) -> bool:
+    """The request never got an answer (timeout, connection, HTTP error): not a verdict on the model."""
+    return r.outcome == "error" and bool(r.calls) and r.calls[-1].get("outcome") == "api_error"
+
+
 def run(parser: Parser, cases: list[dict] | None = None, pause: float = 0.0, sleep=time.sleep,
         done: dict[str, CaseResult] | None = None, on_result=None,
         stop_on_rate_limit: bool = False) -> tuple[list[CaseResult], dict]:
     """Score `parser` on the cases.
 
     pause               wait between cases, for per-minute rate limits
-    done                results from an earlier, interrupted run, by case id; those cases are not run again
+    done                results from an earlier, interrupted run, by case id; those cases are not run
+                        again, except one whose request never got an answer, which is asked again
     on_result           called as on_result(result, finished_so_far, total, resumed) after every case
     stop_on_rate_limit  raise RunStopped instead of recording a rate-limited case as a failure, so a
                         run that hits a quota can be resumed later rather than scored as if it had failed
@@ -190,7 +196,7 @@ def run(parser: Parser, cases: list[dict] | None = None, pause: float = 0.0, sle
     results: list[CaseResult] = []
     called = 0
     for case in cases:
-        resumed = case["id"] in done
+        resumed = case["id"] in done and not _network_failure(done[case["id"]])
         if resumed:
             result = done[case["id"]]
         else:
@@ -321,6 +327,8 @@ def main(argv: list[str] | None = None) -> int:
         out = out / (re.sub(r"[^a-z0-9.]+", "-", label.lower()).strip("-") + ".json")
     partial = out.with_name(out.name + ".partial") if out else None
     done = load_partial(partial) if (partial and args.resume) else {}
+    retry = sorted(k for k, r in done.items() if _network_failure(r))
+    done = {k: r for k, r in done.items() if k not in retry}  # asked again; counted as unfinished
     if partial:
         partial.parent.mkdir(parents=True, exist_ok=True)
         if not args.resume and partial.exists():
@@ -346,6 +354,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if show_progress:
         resumed_note = f", resuming after {len(done)} saved cases" if done else ""
+        if retry:
+            resumed_note += f" (asking again: {', '.join(retry)}, whose request got no answer last time)"
         print(f"running {len(cases)} cases through {label}{resumed_note}", file=sys.stderr, flush=True)
     try:
         results, summary = run(parser, cases, pause=args.pause, done=done, on_result=on_result,

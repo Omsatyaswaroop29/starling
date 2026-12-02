@@ -222,7 +222,6 @@ def _failed(case, kind, detail):
     return ev.run_case(case, lambda command: (_ for _ in ()).throw(LLMFailure(kind, detail, (call,))))
 
 
-@pytest.mark.xfail(strict=True, reason="resume treats a timed-out request as the model's answer")
 def test_resume_retries_a_case_the_network_failed_but_not_one_the_model_failed():
     # A timeout or a dropped connection says nothing about the model's answer, so a resumed run
     # asks again. A spec that failed validation is an answer, and stays a failure.
