@@ -71,7 +71,6 @@ def test_one_command_starts_everything_and_ctrl_c_stops_everything():
     _wait(lambda: not live.port_open(grpc_port) and not live.port_open(http_port), "both ports to close")
 
 
-@pytest.mark.xfail(strict=True, reason="a background launcher ignores Ctrl+C; kill orphans the units")
 @pytest.mark.parametrize("stop", [signal.SIGINT, signal.SIGTERM], ids=["ctrl-c", "kill"])
 def test_a_launcher_started_in_the_background_still_stops_everything(stop):
     # A shell starts a background job (`make live &`, a script, a remote command) with Ctrl+C

@@ -1,5 +1,6 @@
 """Start the whole live system with one command: the orchestrator, the four
-unit processes and the dashboard. Ctrl+C stops all of them.
+unit processes and the dashboard. Ctrl+C stops all of them, and so does
+`kill <pid>` of this launcher.
 
     python -m cli.live            # then open http://127.0.0.1:8765
     python -m cli.live --open     # and open the browser for you
@@ -13,6 +14,7 @@ Everything binds to 127.0.0.1 and nothing is authenticated: local use only.
 from __future__ import annotations
 
 import argparse
+import signal
 import socket
 import subprocess
 import sys
@@ -54,6 +56,20 @@ def main(argv: list[str] | None = None) -> int:
                   "(Ctrl+C in its terminal, or `make stop-agents` for stray units).", file=sys.stderr)
             return 2
 
+    # A shell starts a background job with Ctrl+C ignored, and `kill` sends SIGTERM, which would
+    # end this process without running the cleanup below. Both must stop the whole tree.
+    def stop(signum, frame):
+        raise KeyboardInterrupt
+
+    previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        return _run(args)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+def _run(args) -> int:
     addr = f"{HOST}:{args.grpc_port}"
     procs: list[tuple[str, subprocess.Popen]] = []
 
