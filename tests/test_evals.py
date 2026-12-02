@@ -216,6 +216,31 @@ def test_interrupted_run_keeps_finished_cases_and_resume_does_not_repeat_them(mo
     assert not partial.exists(), "the checkpoint is removed once the run is complete"
 
 
+def _failed(case, kind, detail):
+    """A saved case that ended in a model failure of the given kind."""
+    call = intent.LLMCall("m", 0, kind, 60000.0, error=detail, provider="gemini")
+    return ev.run_case(case, lambda command: (_ for _ in ()).throw(LLMFailure(kind, detail, (call,))))
+
+
+@pytest.mark.xfail(strict=True, reason="resume treats a timed-out request as the model's answer")
+def test_resume_retries_a_case_the_network_failed_but_not_one_the_model_failed():
+    # A timeout or a dropped connection says nothing about the model's answer, so a resumed run
+    # asks again. A spec that failed validation is an answer, and stays a failure.
+    timed_out, invalid = CASES[0], CASES[1]
+    done = {timed_out["id"]: _failed(timed_out, "api_error", "TimeoutError: The read operation timed out"),
+            invalid["id"]: _failed(invalid, "schema_invalid", "duplicate task")}
+    asked = []
+
+    def parser(command):
+        asked.append(command)
+        return ev.rules_parser(command)
+
+    results, _ = ev.run(parser, CASES[:2], done=done)
+    assert asked == [timed_out["command"]]
+    assert results[0].outcome == "spec" and results[0].passed
+    assert results[1].outcome == "error" and not results[1].passed
+
+
 def test_a_fresh_run_ignores_and_clears_an_old_checkpoint(tmp_path):
     out = tmp_path / "run.json"
     (tmp_path / "run.json.partial").write_text("this is not a result\n")
