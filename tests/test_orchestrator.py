@@ -107,6 +107,20 @@ def test_silent_unit_is_declared_lost_and_its_work_re_auctioned():
     assert any("reserve->DELTA" in line for line in svc._feed)
 
 
+@pytest.mark.xfail(strict=True, reason="a short stall of the whole host is read as every unit dying")
+def test_a_short_stall_of_every_unit_is_not_a_mass_loss():
+    # Seen live: a busy laptop delayed every agent's heartbeats by under two seconds at once,
+    # and three healthy units were written off together. A pause that short is the host, not the fleet.
+    svc, clock = _watched()
+    _beat_all(svc, clock, HOME)
+    clock.now += 1.6
+    svc.check_health()
+    assert [d.id for d in svc._fleet if d.state == DroneState.DOWN] == []
+    _beat_all(svc, clock, HOME, beats=5)
+    svc.check_health()
+    assert all(d.state != DroneState.DOWN for d in svc._fleet), "the fleet carries on once the stall ends"
+
+
 def test_a_dead_reserve_is_noticed_before_it_is_needed():
     # the reserve holds no work, so nothing is re-planned when it dies; but it must be
     # marked DOWN, or the next recovery auction would hand thermal work to a dead unit
