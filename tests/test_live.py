@@ -1,6 +1,8 @@
 """`python -m cli.live` as a real process tree: one command brings up the orchestrator,
 four units and the dashboard, and Ctrl+C takes all of them down."""
+import contextlib
 import json
+import os
 import signal
 import socket
 import subprocess
@@ -43,6 +45,10 @@ def _wait(condition, what, timeout=20.0):
         time.sleep(0.2)
 
 
+def _airborne(http_port):
+    return sorted(d["id"] for d in _state(http_port)["drones"] if d["state"] in ("enroute", "working"))
+
+
 def test_one_command_starts_everything_and_ctrl_c_stops_everything():
     grpc_port, http_port = _free_port(), _free_port()
     proc = subprocess.Popen([sys.executable, "-m", "cli.live", "--grpc-port", str(grpc_port), "--port", str(http_port)],
@@ -54,15 +60,37 @@ def test_one_command_starts_everything_and_ctrl_c_stops_everything():
         with urllib.request.urlopen(request, timeout=5) as r:
             assert json.loads(r.read())["tasks"] == 6
         # the units are real processes: they take off and report positions that change
-        moving = _wait(lambda: [d for d in _state(http_port)["drones"] if d["state"] in ("enroute", "working")],
-                       "units to take off")
-        assert len(moving) == 3, "three active units; the fourth is held in reserve"
+        # units pick up their orders on their next heartbeat, so they take off a moment apart
+        moving = _wait(lambda: up if len(up := _airborne(http_port)) == 3 else None, "three units to take off")
+        assert "DELTA" not in moving, "three active units; the fourth is held in reserve"
     finally:
         proc.send_signal(signal.SIGINT)
         output, _ = proc.communicate(timeout=20)
     assert proc.returncode == 0, output
     assert "STARLING is running" in output and "unit process ids:" in output and "ALPHA" in output
     _wait(lambda: not live.port_open(grpc_port) and not live.port_open(http_port), "both ports to close")
+
+
+@pytest.mark.xfail(strict=True, reason="a background launcher ignores Ctrl+C; kill orphans the units")
+@pytest.mark.parametrize("stop", [signal.SIGINT, signal.SIGTERM], ids=["ctrl-c", "kill"])
+def test_a_launcher_started_in_the_background_still_stops_everything(stop):
+    # A shell starts a background job (`make live &`, a script, a remote command) with Ctrl+C
+    # ignored, and `kill <pid>` sends SIGTERM. Either way the units must not outlive the launcher.
+    grpc_port, http_port = _free_port(), _free_port()
+    proc = subprocess.Popen([sys.executable, "-m", "cli.live", "--grpc-port", str(grpc_port), "--port", str(http_port)],
+                            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            start_new_session=True,  # its own process group, so a failed test can clean up
+                            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))
+    try:
+        _wait(lambda: _state(http_port)["connected"], "the dashboard to reach the orchestrator")
+        proc.send_signal(stop)
+        output, _ = proc.communicate(timeout=20)
+        assert proc.returncode == 0 and "stopping" in output, output
+        _wait(lambda: not live.port_open(grpc_port) and not live.port_open(http_port), "both ports to close")
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
 
 
 def test_refuses_to_start_on_top_of_a_running_system(capsys):
