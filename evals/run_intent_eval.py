@@ -163,15 +163,24 @@ def score(results: list[CaseResult]) -> dict:
 
 
 class RunStopped(Exception):
-    """The run was cut short by a rate limit. `results` holds the cases that finished."""
+    """The run was cut short by a rate limit or a refused request. `results` holds the cases that finished."""
 
-    def __init__(self, reason: str, results: list[CaseResult]):
+    def __init__(self, reason: str, results: list[CaseResult], why: str = "a rate limit"):
         super().__init__(reason)
-        self.results = results
+        self.results, self.why = results, why
 
 
 def _rate_limited(r: CaseResult) -> bool:
     return r.outcome == "error" and ("HTTP 429" in r.got or "RateLimit" in r.got)
+
+
+REFUSED = ("HTTP 401", "HTTP 403", "HTTP 404", "AuthenticationError", "PermissionDeniedError", "NotFoundError")
+
+
+def _refused(r: CaseResult) -> bool:
+    """The endpoint turned the request away: a bad key, a blocked client or a wrong URL or model.
+    Every remaining case would fail the same way, which measures the setup, not the model."""
+    return r.outcome == "error" and any(marker in r.got for marker in REFUSED)
 
 
 def _network_failure(r: CaseResult) -> bool:
@@ -188,8 +197,9 @@ def run(parser: Parser, cases: list[dict] | None = None, pause: float = 0.0, sle
     done                results from an earlier, interrupted run, by case id; those cases are not run
                         again, except one whose request never got an answer, which is asked again
     on_result           called as on_result(result, finished_so_far, total, resumed) after every case
-    stop_on_rate_limit  raise RunStopped instead of recording a rate-limited case as a failure, so a
-                        run that hits a quota can be resumed later rather than scored as if it had failed
+    stop_on_rate_limit  raise RunStopped instead of recording a rate-limited or refused case as a failure,
+                        so a run that hits a quota or a setup problem can be resumed once it is fixed,
+                        rather than scored as if the model had failed
     """
     cases = cases if cases is not None else load_cases()
     done = done or {}
@@ -206,6 +216,8 @@ def run(parser: Parser, cases: list[dict] | None = None, pause: float = 0.0, sle
             result = run_case(case, parser)
             if stop_on_rate_limit and _rate_limited(result):
                 raise RunStopped(result.got, results)
+            if stop_on_rate_limit and _refused(result):
+                raise RunStopped(result.got, results, why="a refused request (check the key, URL and model)")
         results.append(result)
         if on_result:
             on_result(result, len(results), len(cases), resumed)
@@ -362,8 +374,8 @@ def main(argv: list[str] | None = None) -> int:
                                stop_on_rate_limit=args.parser == "llm")
     except (KeyboardInterrupt, RunStopped) as stop:
         finished = len(load_partial(partial)) if partial else 0
-        why = "interrupted" if isinstance(stop, KeyboardInterrupt) else f"stopped by a rate limit: {stop}"
-        print(f"\n{why[:300]}", file=sys.stderr)
+        why = "interrupted" if isinstance(stop, KeyboardInterrupt) else f"stopped by {stop.why}: {stop}"
+        print(f"\n{why[:800]}", file=sys.stderr)  # long enough for the quota name and the retry time
         if partial:
             print(f"{finished} of {len(cases)} cases are saved in {partial}\n"
                   "run the same command again with --resume to continue from there", file=sys.stderr)

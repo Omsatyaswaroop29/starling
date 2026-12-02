@@ -100,7 +100,6 @@ def test_request_is_a_plain_chat_completion_with_function_tools(endpoint):
         ["BLK-1", "BLK-2", "BLK-3", "BLK-4", "COLLAPSE", "CORRIDOR"]
 
 
-@pytest.mark.xfail(strict=True, reason="urllib's default user agent is sent, and Groq's firewall blocks it")
 def test_requests_name_themselves_instead_of_sending_pythons_default_user_agent(endpoint):
     # Seen live: Groq answered every request with HTTP 403 "error code: 1010", Cloudflare's block
     # on the client's signature, because urllib announces itself as Python-urllib/3.x.
@@ -346,7 +345,6 @@ def test_eval_explains_how_to_configure_a_model(capsys):
     assert "GEMINI_API_KEY" in err and "ANTHROPIC_API_KEY" in err and "STARLING_PROVIDER=ollama" in err
 
 
-@pytest.mark.xfail(strict=True, reason="a refused request is scored as a failed case and the run goes on")
 @pytest.mark.parametrize("status", [401, 403, 404])
 def test_a_refused_request_stops_the_run_instead_of_failing_every_case(endpoint, monkeypatch, tmp_path, capsys,
                                                                        status):

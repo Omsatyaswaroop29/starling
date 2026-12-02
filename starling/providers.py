@@ -46,6 +46,9 @@ OLLAMA_BASE_URL = "http://localhost:11434/v1"
 
 MAX_TOKENS = 2048  # Anthropic requires a limit; the spec is tiny, but models think first and that counts
 RETRY_STATUSES = (429, 500, 502, 503, 504)
+# urllib's default, Python-urllib/3.x, is blocked outright by some endpoints' firewalls
+# (Groq's Cloudflare answers 403 "error code: 1010"), so requests say what they are.
+USER_AGENT = "starling/0.2.0 (intent eval; Python urllib)"
 
 
 class ProviderError(RuntimeError):
@@ -160,7 +163,7 @@ class OpenAICompatibleProvider:
         return {"role": "user", "content": text}
 
     def _post(self, body: dict) -> tuple[dict, int]:
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
         if self.api_key:  # a local endpoint needs none
             headers["Authorization"] = f"Bearer {self.api_key}"
         data = json.dumps(body).encode()
