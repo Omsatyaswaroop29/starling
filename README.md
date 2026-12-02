@@ -92,10 +92,10 @@ Read this before the results.
 - **Local only, no authentication.** The gRPC orchestrator and the dashboard bind to `127.0.0.1` and have
   no authentication and no TLS. Anyone who can reach the ports can start missions and mark units lost.
   Do not pass `--host 0.0.0.0` on a network you do not control.
-- **No model has been measured yet.** The eval numbers below come from the deterministic rules parser.
-  The Claude path is tested through the real SDK with the HTTP layer faked, and the OpenAI-compatible
-  path against a local server that speaks the same API. Neither has been scored against a live provider
-  in this README.
+- **One model, one run.** The model numbers below are a single recorded run of one open-weight model
+  (gpt-oss-120b, through Groq), not an average and not a comparison. CI re-grades that recording but
+  cannot repeat it. Claude has not been scored against the live API: its path is tested through the real
+  SDK with the HTTP layer faked.
 - **One coordinator.** The auction runs inside the orchestrator, which is a single point of failure. A
   variant that needs only neighbour-to-neighbour messages is implemented and tested as an algorithm
   (`cbba_decentralized`), but the agent processes do not run it.
@@ -149,10 +149,24 @@ exact match of the task set and the standby set, or a refusal where one is expec
 | Parser | Pass | Canonical | Paraphrase | Named zones | Exclusions | Should refuse |
 |---|---|---|---|---|---|---|
 | Rules (deterministic keywords) | **21 / 50 (42%)** | 5 / 5 | 7 / 8 | 0 / 9 | 0 / 6 | 6 / 10 |
-| A language model (`make eval-llm`) | not yet run | | | | | |
+| gpt-oss-120b, open weights, via Groq (one recorded run) | **49 / 50 (98%)** | 5 / 5 | 8 / 8 | 9 / 9 | 6 / 6 | 10 / 10 |
 
 The rules parser is the floor, and the table shows why a model is needed: it cannot tell "sweep block 2"
 from "sweep the blocks", and it sweeps for "do not sweep". CI fails if it drops below 21.
+
+The model row is one run on 2026-12-02, through Groq's free tier: 50 calls, 0 repair turns, 0 failed calls,
+p50 latency 0.79 s, p95 1.5 s, 38,713 input and 9,709 output tokens. Cost is not recorded, because the
+price table only covers Claude. Its one miss is a typo-and-repeat case, "Sweep block 1. Sweep block 1
+again.", which the answer key reads as one sweep and the model refused as a duplicate task. Every answer
+it gave is in [`evals/recorded/gpt-oss-120b-via-groq-2026-12-02.json`](evals/recorded/gpt-oss-120b-via-groq-2026-12-02.json),
+and the tests re-grade that file against the current answer key. A model's output can change from run to
+run, so this is a measurement, not a guarantee. To repeat it with your own Groq key:
+
+```bash
+export STARLING_PROVIDER=openai STARLING_BASE_URL=https://api.groq.com/openai/v1 STARLING_MODEL=openai/gpt-oss-120b
+export OPENAI_API_KEY=...   # your Groq key
+make eval-llm EVAL_PAUSE=8
+```
 
 `make eval-llm` runs the same cases through whichever model is configured (see
 [Choosing a model](#choosing-a-model)). In that mode the rules fallback is off, so a failed model call is a
@@ -248,7 +262,7 @@ Both servers are for local use only. See the limitations above.
 
 ## Tests and CI
 
-`make check` runs what CI runs on Python 3.10, 3.12 and 3.13: lint, 195 tests, a benchmark smoke run, the
+`make check` runs what CI runs on Python 3.10, 3.12 and 3.13: lint, 197 tests, a benchmark smoke run, the
 eval gate and the demo.
 
 - The planner, auction, recovery, escalation policy and failure detector are tested directly, including
@@ -289,7 +303,7 @@ web/                 dashboard: an HTTP bridge and one page, shared with the rep
 evals/               golden cases and the eval runner
 bench.py             allocation and recovery benchmarks
 proto/               the gRPC contract
-tests/               195 tests
+tests/               197 tests
 docs/                design notes with references, and the diagram source
 ```
 

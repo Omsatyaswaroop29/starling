@@ -1,6 +1,7 @@
 """The README makes claims. These tests re-derive each one from the code, so a
 number that has gone stale fails the build instead of misleading a reader."""
 import dataclasses
+import json
 import re
 import subprocess
 import sys
@@ -58,8 +59,49 @@ def test_eval_numbers_are_current():
     assert row in README, row
     assert f"holds {s['cases']} commands" in README
     assert f"CI fails if it drops below {s['passed']}." in README
+    design = (ROOT / "docs" / "DESIGN.md").read_text(encoding="utf-8")
+    assert f"the measured floor ({s['passed']}/{s['cases']})" in design
     makefile = (ROOT / "Makefile").read_text()
     assert f"RULES_BASELINE ?= {s['pass_rate']:.2f}" in makefile, "the CI gate and the README must agree"
+
+
+RECORDED = ROOT / "evals" / "recorded" / "gpt-oss-120b-via-groq-2026-12-02.json"
+
+
+def test_recorded_model_run_is_regraded_and_matches_the_readme():
+    """A model's answers cannot be reproduced in CI, but they can be re-graded: the recording
+    must match today's answer key case by case, and the README must quote its numbers."""
+    data = json.loads(RECORDED.read_text(encoding="utf-8"))
+    key = {c["id"]: c for c in ev.load_cases()}
+    results = [ev.CaseResult(**c) for c in data["cases"]]
+    assert [r.id for r in results] == list(key), "the recording covers the current golden set, in order"
+    for r in results:
+        exp = ev.expected_of(key[r.id])
+        want = ev.REJECT if exp.reject else ev._show(exp.tasks, exp.standby)
+        assert r.command == key[r.id]["command"] and r.expected == want, r.id
+        regraded = (r.outcome == "reject" and exp.reject) or (r.outcome == "spec" and r.got == want)
+        assert r.passed == regraded, r.id
+    s = ev.score(results)
+    assert s == data["summary"]
+    tags = s["by_tag"]
+
+    def cell(tag):
+        return f"{tags[tag]['passed']} / {tags[tag]['cases']}"
+
+    row = (f"| gpt-oss-120b, open weights, via Groq (one recorded run) | **{s['passed']} / {s['cases']} "
+           f"({100 * s['pass_rate']:.0f}%)** | {cell('canonical')} | {cell('paraphrase')} | {cell('specific')} | "
+           f"{cell('exclusion')} | {s['correct_refusals']} / {s['reject_cases']} |")
+    assert row in README, row
+    m = data["model_calls"]
+    stated = (f"{m['calls']} calls, {m['repair_turns']} repair turns, {m['failures']} failed calls,\n"
+              f"p50 latency {m['latency_ms_p50'] / 1000:.2f} s, p95 {m['latency_ms_p95'] / 1000:.1f} s, "
+              f"{m['input_tokens']:,} input and {m['output_tokens']:,} output tokens")
+    assert stated in README, stated
+    assert m["cost_usd"] is None and "Cost is not recorded" in README
+    design = (ROOT / "docs" / "DESIGN.md").read_text(encoding="utf-8")
+    assert f"at {s['passed']}/{s['cases']}; that recording is in `evals/recorded/`" in design
+    (miss,) = [r for r in results if not r.passed]
+    assert f'"{miss.command}"' in README.replace("\n", " ")
 
 
 def test_stated_test_count_is_the_collected_test_count():
