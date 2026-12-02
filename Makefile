@@ -1,4 +1,5 @@
-PY ?= python3
+# use the project's virtual environment when there is one, so targets work without activating it
+PY ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 
 .PHONY: install install-dev demo replay live proto test lint bench eval eval-llm eval-llm-smoke eval-report check orchestrator agents stop-agents dashboard clean
 
