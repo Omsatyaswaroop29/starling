@@ -102,7 +102,9 @@ Read this before the results.
 - **A small, fixed world.** Four units, six zones and three task types are constants in
   `starling/domain.py`. The benchmark uses random worlds; the live system does not.
 - **Crash failures only.** A unit either heartbeats or it does not. There is no handling of a unit that
-  reports false data, or of a network partition.
+  reports false data, or of a network partition. A lost unit is never taken back, so a false alarm
+  costs the mission that unit; the detector forgives the first 2 s of silence for that reason, and a
+  steady unit is written off after about 3.5 s.
 - **Escalation is a rule, not a cost model.** Work is escalated when no surviving unit has the capability,
   or the fleet falls below a minimum size. The person is told; there is no approval workflow behind it.
 - **The baseline is weak.** "Better than greedy" shows the auction behaves as the theory says. It is not
@@ -231,7 +233,7 @@ make live                # orchestrator, four unit processes and the dashboard; 
 It opens http://127.0.0.1:8765. Press Start mission there, or run
 `python -m cli.run_mission --nl "sweep the blocks"`. To lose a unit for real, kill its process: `make live`
 prints each unit's process id, and `kill -9 <pid>` is all it takes. The orchestrator's φ-accrual failure
-detector notices the missing heartbeats and recovers; nothing tells it the unit is gone.
+detector notices the missing heartbeats (after about 3.5 s) and recovers; nothing tells it the unit is gone.
 
 To run the pieces separately, each in its own terminal: `make orchestrator`, `make agents`,
 `make dashboard`.

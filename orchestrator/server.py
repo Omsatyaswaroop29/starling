@@ -38,18 +38,21 @@ TELEMETRY_STATES = {s.value for s in (DroneState.IDLE, DroneState.ENROUTE, Drone
 PHI_THRESHOLD = 8.5          # suspicion level that triggers loss handling
 PHI_MIN_STD_DEV = 0.2        # floor so near-zero jitter doesn't make phi hair-trigger
 HEARTBEAT_INTERVAL = 0.4     # what agents are expected to send; seeds each detector
+ACCEPTABLE_PAUSE = 2.0       # silence forgiven before suspicion accrues: a busy host or a GC pause, not a crash
 
 
 class OrchestratorServicer(rpc.OrchestratorServicer):
     def __init__(self, health_watch: bool = True, *, watch_interval: float = WATCH_INTERVAL,
                  heartbeat_interval: float = HEARTBEAT_INTERVAL, phi_threshold: float = PHI_THRESHOLD,
-                 phi_min_std: float = PHI_MIN_STD_DEV, clock: Callable[[], float] = time.monotonic,
+                 phi_min_std: float = PHI_MIN_STD_DEV, acceptable_pause: float = ACCEPTABLE_PAUSE,
+                 clock: Callable[[], float] = time.monotonic,
                  policy: EscalationPolicy | None = None, echo: bool = True):
         self._lock = threading.RLock()
         self._policy = policy or EscalationPolicy(min_active_units=1, activate_reserve=True)
         self._clock = clock
         self._watch_interval = watch_interval
         self._detector_args = {"threshold": phi_threshold, "min_std_deviation": phi_min_std,
+                               "acceptable_pause": acceptable_pause,
                                "first_interval_estimate": heartbeat_interval}
         self._echo = echo
         self._fleet = default_fleet()

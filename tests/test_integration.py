@@ -31,7 +31,7 @@ class Rig:
     def __enter__(self):
         self.server, self.servicer, port = build_server(
             "127.0.0.1", 0, watch_interval=0.05, heartbeat_interval=BEAT,
-            phi_min_std=0.15,  # about a second of silence before a unit is written off
+            phi_min_std=0.15, acceptable_pause=0.0,  # about a second of silence before a unit is written off
             echo=False)
         addr = f"127.0.0.1:{port}"
         self.channel = grpc.insecure_channel(addr)
