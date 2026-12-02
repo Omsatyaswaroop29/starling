@@ -100,6 +100,16 @@ def test_request_is_a_plain_chat_completion_with_function_tools(endpoint):
         ["BLK-1", "BLK-2", "BLK-3", "BLK-4", "COLLAPSE", "CORRIDOR"]
 
 
+@pytest.mark.xfail(strict=True, reason="urllib's default user agent is sent, and Groq's firewall blocks it")
+def test_requests_name_themselves_instead_of_sending_pythons_default_user_agent(endpoint):
+    # Seen live: Groq answered every request with HTTP 403 "error code: 1010", Cloudflare's block
+    # on the client's signature, because urllib announces itself as Python-urllib/3.x.
+    ep = endpoint(completion(call(intent.SUBMIT_TOOL, SPEC)))
+    intent.parse(COMMAND, provider=ep.provider())
+    agent = ep.requests[0]["headers"]["User-Agent"]
+    assert agent.startswith("starling/") and "Python-urllib" not in agent
+
+
 def test_reasoning_effort_is_sent_only_when_asked_for(endpoint):
     ep = endpoint(completion(call(intent.SUBMIT_TOOL, SPEC)), completion(call(intent.SUBMIT_TOOL, SPEC)))
     intent.parse(COMMAND, provider=ep.provider())
@@ -334,6 +344,23 @@ def test_eval_explains_how_to_configure_a_model(capsys):
     assert ev.main(["--parser", "llm"]) == 2
     err = capsys.readouterr().err
     assert "GEMINI_API_KEY" in err and "ANTHROPIC_API_KEY" in err and "STARLING_PROVIDER=ollama" in err
+
+
+@pytest.mark.xfail(strict=True, reason="a refused request is scored as a failed case and the run goes on")
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_a_refused_request_stops_the_run_instead_of_failing_every_case(endpoint, monkeypatch, tmp_path, capsys,
+                                                                       status):
+    # A bad key, a blocked client or a wrong URL fails every case the same way; going on just
+    # produces a 0/50 that measures the setup, not the model.
+    ep = endpoint(*[(status, {"error": "error code: 1010"}, {})] * 4)
+    monkeypatch.setenv("STARLING_BASE_URL", ep.base_url)
+    monkeypatch.setenv("STARLING_MODEL", "test-model")
+    out = tmp_path / "run.json"
+    assert ev.main(["--parser", "llm", "--limit", "4", "--json", str(out), "--quiet"]) == 3
+    err = capsys.readouterr().err
+    assert len(ep.requests) == 1, "one refusal is enough to know"
+    assert f"HTTP {status}" in err and "error code: 1010" in err
+    assert "0 of 4 cases are saved" in err and not out.exists()
 
 
 def test_quota_exhaustion_stops_the_run_instead_of_failing_every_remaining_case(endpoint, monkeypatch, tmp_path,
