@@ -144,7 +144,7 @@ def portable_schema(schema: dict) -> dict:
 
 class OpenAICompatibleProvider:
     def __init__(self, model: str, base_url: str, api_key: str | None = None, name: str = "openai",
-                 timeout: float = 60.0, max_retries: int = 4, backoff: float = 2.0, sleep=time.sleep,
+                 timeout: float = 60.0, max_retries: int = 4, backoff: float = 2.0, sleep=None,
                  reasoning_effort: str | None = None):
         if not model:
             raise ProviderError(f"set {MODEL_ENV} to the model id this endpoint should use")
@@ -153,7 +153,8 @@ class OpenAICompatibleProvider:
         self.label = f"{name}: {model}" + (f", reasoning effort {reasoning_effort}" if reasoning_effort else "")
         self.url = base_url.rstrip("/") + "/chat/completions"
         self.api_key = api_key
-        self.timeout, self.max_retries, self.backoff, self._sleep = timeout, max_retries, backoff, sleep
+        self.timeout, self.max_retries, self.backoff = timeout, max_retries, backoff
+        self._sleep = sleep  # None: time.sleep, looked up when waiting so it can be patched
 
     def user(self, text: str) -> dict:
         return {"role": "user", "content": text}
@@ -176,7 +177,7 @@ class OpenAICompatibleProvider:
                     retry_after = e.headers.get("Retry-After") if e.headers else None
                     if retry_after and retry_after.replace(".", "", 1).isdigit():
                         wait = min(float(retry_after), 60.0)
-                    self._sleep(wait)
+                    (self._sleep or time.sleep)(wait)
                     continue
                 raise ProviderError(f"HTTP {e.code} from {self.url}: {detail}") from e
             except urllib.error.URLError as e:

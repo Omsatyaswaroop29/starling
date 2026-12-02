@@ -229,7 +229,6 @@ def test_persistent_rate_limit_gives_up_and_says_so(endpoint):
     assert "HTTP 429" in result.llm_error and "quota exceeded for the day" in result.llm_error
 
 
-@pytest.mark.xfail(strict=True, reason="the default sleep is bound when the module loads")
 def test_a_provider_built_from_the_environment_waits_through_the_time_module(endpoint, monkeypatch):
     # The eval builds its provider from the environment, so the only way to keep a test from
     # really waiting out the backoff is to patch time.sleep. That has to reach the provider.
